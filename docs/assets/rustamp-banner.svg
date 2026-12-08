@@ -1,22 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="396" viewBox="0 0 691 297" role="img" aria-labelledby="title desc">
-  <title id="title">RUSTAMP Server</title>
-  <desc id="desc">The Next-Generation Local Development Environment. One gateway. Every stack. Any platform.</desc>
-  <rect width="691" height="297" rx="12" fill="#11151c"/>
-  <g transform="translate(344 70)">
-    <path d="M0 -46 44 -21 44 21 0 46 -44 21 -44 -21Z" fill="none" stroke="#ff791f" stroke-width="4.5" stroke-linejoin="round"/>
-    <g fill="#ff791f"><circle cy="-46" r="4"/><circle cx="44" cy="21" r="4"/><circle cx="-44" cy="21" r="4"/>
-      <path d="M-23 -26H8L22 -12V1L8 12 26 27H6L-12 9V-8H5V-12H-23Z"/></g>
-    <path d="M-23 -6H-14V27H-23Z" fill="#f8fafc"/>
-  </g>
-  <g text-anchor="middle" font-family="Arial, Helvetica, sans-serif">
-    <text x="345.5" y="159" font-size="24" font-weight="700" fill="#f8fafc">RUST<tspan fill="#ff791f">AMP</tspan> Server</text>
-    <text x="345.5" y="192" font-size="16" fill="#a5b5ca">The Next-Generation Local Development Environment</text>
-    <path d="M22 215.5H669" stroke="#374151"/>
-    <text x="345.5" y="251" font-size="16" font-weight="700" fill="#ff791f">One gateway. Every stack. Any platform.</text>
-  </g>
-  <g stroke="#a1aab8" stroke-width="1.5" fill="none" stroke-linejoin="round" stroke-linecap="round">
-    <rect x="297" y="269" width="14" height="10" rx="1.5"/><path d="M304 279v4m-4 0h8"/>
-    <rect x="337" y="269" width="14" height="10" rx="1.5"/><path d="m337 279-2 3h18l-2-3"/>
-    <rect x="377" y="269" width="14" height="14" rx="2"/><path d="m381 273 3 3-3 3m5 0h2"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="396" viewBox="0 0 920 396" role="img" aria-labelledby="title desc">
+<title id="title">RUSTAMP Server</title><desc id="desc">One gateway. Every stack. Any platform.</desc>
+<style>.signal{animation:travel 4s linear infinite}.node{animation:heartbeat 4s ease-in-out infinite}@keyframes travel{to{stroke-dashoffset:-100}}@keyframes heartbeat{0%,100%{opacity:.8}50%{opacity:1}}@media(prefers-reduced-motion:reduce){.signal,.node{animation:none}.signal{opacity:0}}</style>
+<style>.route{animation:route 5s ease-in-out infinite;stroke-dasharray:10 18}@keyframes route{to{stroke-dashoffset:-112}}.tag{animation:tag 5s ease-in-out infinite}@keyframes tag{0%,100%{opacity:1}50%{opacity:.8}}@media(prefers-reduced-motion:reduce){.route,.tag{animation:none}}</style>
+<rect width="920" height="396" rx="14" fill="#101419"/><rect x=".5" y=".5" width="919" height="395" rx="14" fill="none" stroke="#30383d"/>
+<g fill="none" stroke="#30383d" stroke-width="1.5"><path d="M46 114h160l26 26h111M874 114H714l-26 26H577"/><path d="M46 158h109l26-26h42M874 158H765l-26-26h-42"/></g>
+<g class="route" fill="none" stroke="#e3ea3b" stroke-opacity=".65" stroke-width="2"><path d="M46 114h160l26 26h111M874 114H714l-26 26H577"/></g>
+<g transform="translate(388 24) scale(.5625)"><path d="M128 12 228 70v116l-100 58L28 186V70Z" fill="#101419" stroke="#e3ea3b" stroke-width="10" stroke-linejoin="round"/><path d="M54 89 128 46l74 43M54 102v69l74 43 74-43v-69" fill="none" stroke="#88929c" stroke-width="5" stroke-linejoin="round"/><path d="M80 82h72l28 28v25l-32 28 38 39h-40l-42-45v-36h39l-13-13H80Z" fill="#e3ea3b"/><path d="M80 120h24v82H80Z" fill="#f5f7f8"/><path class="signal" d="M128 12 228 70v116l-100 58L28 186V70Z" pathLength="100" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 92" stroke-dashoffset="0"/><circle class="node" cx="128" cy="12" r="6" fill="#e3ea3b"/></g>
+<g text-anchor="middle" font-family="Arial,Helvetica,sans-serif"><text x="460" y="215" font-size="34" font-weight="800" letter-spacing="-.5" fill="#f5f7f8">RUST<tspan fill="#e3ea3b">AMP</tspan> Server</text><text x="460" y="250" font-size="19" fill="#a9b2ba">The Next-Generation Local Development Environment</text><path d="M44 278H876" stroke="#30383d"/><text class="tag" x="460" y="319" font-size="21" font-weight="700" fill="#e3ea3b">One gateway. Every stack. Any platform.</text></g>
+<g transform="translate(0 9)" stroke="#a9b2ba" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"><rect x="399" y="337" width="20" height="14" rx="2"/><path d="M409 351v5m-5 0h10"/><rect x="450" y="337" width="20" height="14" rx="2"/><path d="m450 351-3 4h26l-3-4"/><rect x="501" y="337" width="20" height="20" rx="3"/><path d="m506 343 4 4-4 4m7 0h3"/></g>
 </svg>
