@@ -1,0 +1,22 @@
+[package]
+name = "rustamp-gateway"
+description = "RUSTAMP Server gateway: host-based reverse proxy, TLS, static files and PHP (FastCGI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+time = "0.3"
+
+[dev-dependencies]
+futures-util = "0.3"

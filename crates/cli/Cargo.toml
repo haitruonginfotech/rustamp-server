@@ -1,0 +1,15 @@
+[package]
+name = "rustamp-cli"
+description = "RUSTAMP Server command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rustamp"
+path = "src/main.rs"
+
+[dependencies]
+rustamp-core = { path = "../core" }
+serde_json.workspace = true

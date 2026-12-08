@@ -1,0 +1,43 @@
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
+
+use crate::fastcgi::FcgiPool;
+
+#[derive(Clone)]
+pub enum Backend {
+    Static { root: PathBuf },
+    Php { root: PathBuf, pool: Arc<FcgiPool> },
+    Proxy { addr: SocketAddr },
+}
+
+/// Host → backend table. Cheap to clone; supports atomic hot reload.
+#[derive(Clone, Default)]
+pub struct Router(Arc<RwLock<HashMap<String, Backend>>>);
+
+impl Router {
+    pub fn set(&self, host: &str, b: Backend) {
+        self.0.write().unwrap().insert(host.to_ascii_lowercase(), b);
+    }
+    pub fn remove(&self, host: &str) {
+        self.0.write().unwrap().remove(&host.to_ascii_lowercase());
+    }
+    pub fn get(&self, host: &str) -> Option<Backend> {
+        self.0.read().unwrap().get(&host.to_ascii_lowercase()).cloned()
+    }
+    pub fn contains(&self, host: &str) -> bool {
+        self.0.read().unwrap().contains_key(&host.to_ascii_lowercase())
+    }
+    /// Replace the whole table in one step (no window where a site is missing).
+    pub fn replace_all(&self, table: HashMap<String, Backend>) {
+        *self.0.write().unwrap() = table.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+    }
+    pub fn hosts(&self) -> Vec<String> {
+        let mut v: Vec<_> = self.0.read().unwrap().keys().cloned().collect();
+        v.sort();
+        v
+    }
+}

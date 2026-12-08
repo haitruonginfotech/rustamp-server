@@ -1,0 +1,132 @@
+//! PHP runtime discovery (read-only) and php-cgi worker supervision.
+
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+use rustamp_gateway::FcgiPool;
+use serde::Serialize;
+use tokio::{process::Command, sync::watch};
+
+pub fn php_cgi_name() -> &'static str {
+    if cfg!(windows) { "php-cgi.exe" } else { "php-cgi" }
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct PhpRuntime {
+    pub dir: PathBuf,
+    pub origin: String,
+}
+
+/// Look for directories containing php-cgi under well-known parents. Only lists; never modifies.
+pub fn discover(extra_roots: &[PathBuf]) -> Vec<PhpRuntime> {
+    let mut roots: Vec<(PathBuf, &str)> = vec![];
+    for d in ["C", "D", "E"] {
+        roots.push((PathBuf::from(format!("{d}:\\laragon\\bin\\php")), "Laragon"));
+    }
+    if let Some(a) = std::env::var_os("APPDATA") {
+        roots.push((PathBuf::from(a).join("Local").join("lightning-services"), "LocalWP"));
+    }
+    for r in extra_roots {
+        roots.push((r.clone(), "custom"));
+    }
+    let mut out = vec![];
+    for (root, origin) in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            // Laragon: <root>/php-8.x/php-cgi.exe ; Local: <root>/php-8.x/bin/win32/php-cgi.exe
+            for cand in [p.clone(), p.join("bin").join("win32"), p.join("bin")] {
+                if cand.join(php_cgi_name()).is_file() {
+                    out.push(PhpRuntime { dir: cand, origin: origin.to_string() });
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Pick `n` free loopback ports in 10000–19999 (outside Windows' dynamic range).
+pub fn free_ports(n: usize) -> Vec<u16> {
+    let mut v = vec![];
+    let mut p: u32 = 10000 + (std::process::id() % 7000);
+    while v.len() < n {
+        if p > 19999 {
+            p = 10000;
+        }
+        if std::net::TcpListener::bind(("127.0.0.1", p as u16)).is_ok() {
+            v.push(p as u16);
+        }
+        p += 1;
+    }
+    v
+}
+
+pub struct PhpWorkers {
+    pub pool: Arc<FcgiPool>,
+    _cancel: watch::Sender<bool>, // dropping stops the supervisors and kills the children
+}
+
+fn command(php_dir: &Path, port: u16) -> Command {
+    let mut c = Command::new(php_dir.join(php_cgi_name()));
+    c.arg("-b").arg(format!("127.0.0.1:{port}"));
+    let ini = php_dir.join("php.ini");
+    if ini.is_file() {
+        c.arg("-c").arg(php_dir);
+    }
+    c.current_dir(php_dir)
+        .env("PHP_FCGI_MAX_REQUESTS", "10000")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+/// Start `n` php-cgi workers and wait (up to 5 s) until they accept connections.
+pub async fn spawn_workers(php_dir: &Path, n: usize) -> Result<PhpWorkers, String> {
+    if !php_dir.join(php_cgi_name()).is_file() {
+        return Err(format!("{} not found in {}", php_cgi_name(), php_dir.display()));
+    }
+    let ports = free_ports(n);
+    let (tx, rx) = watch::channel(false);
+    for port in &ports {
+        let (dir, port, mut rx) = (php_dir.to_path_buf(), *port, rx.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok(mut child) = command(&dir, port).spawn() else {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    if rx.has_changed().is_err() {
+                        return;
+                    }
+                    continue;
+                };
+                tokio::select! {
+                    _ = child.wait() => {}                    // crashed or recycled → restart
+                    _ = rx.changed() => { let _ = child.kill().await; return; }
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        });
+    }
+    let addrs: Vec<SocketAddr> = ports.iter().map(|p| SocketAddr::from(([127, 0, 0, 1], *p))).collect();
+    for a in &addrs {
+        for _ in 0..50 {
+            if tokio::net::TcpStream::connect(a).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    Ok(PhpWorkers { pool: Arc::new(FcgiPool::new(addrs)), _cancel: tx })
+}

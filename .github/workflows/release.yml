@@ -1,0 +1,45 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Build daemon and CLI
+        run: cargo build --release --workspace
+      - name: Stage binaries for the installer
+        shell: pwsh
+        run: |
+          Copy-Item target\release\rustampd.exe apps\desktop\src-tauri\resources\
+          Copy-Item target\release\rustamp.exe  apps\desktop\src-tauri\resources\
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: cargo tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: "RUSTAMP Server ${{ github.ref_name }}"
+          releaseBody: "Windows installer (NSIS). Installs for the current user; no administrator rights needed."
+          releaseDraft: true
+          prerelease: false
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
