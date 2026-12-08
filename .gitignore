@@ -1,0 +1,87 @@
+# RUSTAMP Server — local-only AI workspace (repository root)
+/AI/
+
+# Rust / Cargo
+target/
+**/*.rs.bk
+*.pdb
+
+# JavaScript / TypeScript / Tauri frontend
+node_modules/
+dist/
+dist-ssr/
+.next/
+.nuxt/
+.output/
+.vite/
+.turbo/
+.parcel-cache/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+/.cargo/credentials
+/.cargo/credentials.toml
+/.claude/settings.local.json
+
+# RUSTAMP local runtime state (reserved root paths)
+/local-data/
+/runtime-cache/
+/downloads/
+/backups/
+/logs/
+/tmp/
+/.rustamp/
+/certificates/
+/secrets/
+*.log
+
+# Local databases and backups
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-wal
+*.db-shm
+*.sql.gz
+*.dump
+
+# Generated release packages (reserved root paths)
+/artifacts/
+/release/
+*.msi
+*.dmg
+*.app/
+
+# Editors / OS
+.idea/
+.vs/
+*.user
+*.suo
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Keep Cargo.lock, JS lockfiles, source manifests, migrations,
+# AGENTS.md, CLAUDE.md and documentation under version control.
