@@ -3,17 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haitruonginfotech/rustamp-server/actions"><img src="https://img.shields.io/badge/CI-not%20configured-6e7781?style=flat-square&amp;logo=github" alt="CI: not configured" /></a>
-  <a href="https://github.com/haitruonginfotech/rustamp-server/releases"><img src="https://img.shields.io/badge/latest%20stable-pending-6e7781?style=flat-square" alt="Latest stable: pending" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/status-planning-F97316?style=flat-square" alt="Status: planning" />
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Rust-powered-CE422B?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Rust-powered — planned" />
-  <img src="https://img.shields.io/badge/Windows-target-0078D4?style=flat-square" alt="Windows target" />
-  <img src="https://img.shields.io/badge/macOS-target-111827?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="macOS target" />
-  <img src="https://img.shields.io/badge/Linux-planned-FCC624?style=flat-square&amp;logo=linux&amp;logoColor=black" alt="Linux planned" />
+  <img src="docs/assets/rustamp-badges.svg" alt="CI: not configured | Latest stable: pending | MIT license | Planning | Rust-powered (planned) | Windows target | macOS target | Linux planned" width="470" />
 </p>
 
 <p align="center">
@@ -22,6 +12,9 @@
   <a href="#architecture">Architecture</a> •
   <a href="#roadmap">Roadmap</a> •
   <a href="CHANGELOG.md">Changelog</a> •
+  <a href="https://github.com/haitruonginfotech/rustamp-server/actions">CI</a> •
+  <a href="https://github.com/haitruonginfotech/rustamp-server/releases">Releases</a> •
+  <a href="LICENSE">MIT</a> •
   <a href="https://github.com/haitruonginfotech/rustamp-server/issues">Issues</a>
 </p>
 
