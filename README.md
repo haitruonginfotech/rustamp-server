@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/haitruonginfotech/rustamp-server/actions"><img src="https://img.shields.io/badge/CI-not%20configured-6e7781?style=flat-square&amp;logo=github" alt="CI: not configured" /></a>
   <a href="https://github.com/haitruonginfotech/rustamp-server/releases"><img src="https://img.shields.io/badge/latest%20stable-pending-6e7781?style=flat-square" alt="Latest stable: pending" /></a>
-  <img src="https://img.shields.io/badge/license-pending-6e7781?style=flat-square" alt="License: pending" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/status-planning-F97316?style=flat-square" alt="Status: planning" />
 </p>
 
@@ -21,6 +21,7 @@
   <a href="#planned-features">Features</a> •
   <a href="#architecture">Architecture</a> •
   <a href="#roadmap">Roadmap</a> •
+  <a href="CHANGELOG.md">Changelog</a> •
   <a href="https://github.com/haitruonginfotech/rustamp-server/issues">Issues</a>
 </p>
 
@@ -93,7 +94,7 @@ The specific gateway, desktop framework and runtime packaging strategy remain su
 
 ## License
 
-A license has not yet been selected. No open-source license is claimed until a license file is added.
+RUSTAMP Server is licensed under the [MIT License](LICENSE). Third-party runtimes and dependencies remain subject to their respective licenses.
 
 ---
 
