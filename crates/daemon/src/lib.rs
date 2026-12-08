@@ -11,13 +11,30 @@ use std::{path::Path, sync::Arc};
 
 use tokio::net::TcpListener;
 
+/// Windows: stop other processes from binding the same port (SO_EXCLUSIVEADDRUSE = !SO_REUSEADDR).
+/// socket2 has no wrapper for it, so call setsockopt directly (ws2_32 is already linked by std).
+#[cfg(windows)]
+fn set_exclusive_addr_use(s: &socket2::Socket) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_EXCLUSIVEADDRUSE: i32 = !0x0004; // (int)(~SO_REUSEADDR)
+    let on: u32 = 1;
+    // SAFETY: valid socket handle owned by `s`; optval points to a live u32 of the stated length.
+    let r = unsafe { setsockopt(s.as_raw_socket() as usize, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &on as *const u32 as *const u8, 4) };
+    if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
 /// Bind a loopback listener; on Windows other processes cannot share the port (SO_EXCLUSIVEADDRUSE).
 pub fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
     let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
     let s = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     #[cfg(windows)]
-    s.set_exclusive_addr_use(true)?;
+    set_exclusive_addr_use(&s)?;
     #[cfg(not(windows))]
     s.set_reuse_address(true)?;
     s.bind(&addr.into())?;
