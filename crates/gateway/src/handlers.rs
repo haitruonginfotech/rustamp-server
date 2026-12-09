@@ -87,11 +87,16 @@ pub fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
 }
 
 pub async fn serve_static(root: &Path, req: &Request<Incoming>) -> Response<Body> {
+    serve_static_at(root, req.uri().path(), req).await
+}
+
+/// Like `serve_static`, with the URL path (relative to `root`) given by the caller, for sites mounted under a prefix.
+pub async fn serve_static_at(root: &Path, url_path: &str, req: &Request<Incoming>) -> Response<Body> {
     let method = req.method();
     if method != hyper::Method::GET && method != hyper::Method::HEAD {
         return text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
     }
-    let Some(mut p) = resolve(root, req.uri().path()) else {
+    let Some(mut p) = resolve(root, url_path) else {
         return text(StatusCode::FORBIDDEN, "forbidden");
     };
     if p.is_dir() {
@@ -128,7 +133,19 @@ fn locate_script(root: &Path, url_path: &str) -> Option<(PathBuf, String, String
 }
 
 pub async fn serve_php(root: &Path, pool: &Arc<FcgiPool>, req: Request<Incoming>, peer: SocketAddr, host: &str, port: u16) -> Response<Body> {
-    let uri_path = req.uri().path().to_string();
+    serve_php_at(root, pool, req, peer, host, port, "", "index.php", true).await
+}
+
+/// PHP served from `root` under the URL prefix `prefix` ("" = site root, "/phpmyadmin" = a mounted app); `index` is the folder default script.
+/// `https` decides the HTTPS server variable PHP sees.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_php_at(root: &Path, pool: &Arc<FcgiPool>, req: Request<Incoming>, peer: SocketAddr, host: &str, port: u16, prefix: &str, index: &str, https: bool) -> Response<Body> {
+    let full_path = req.uri().path().to_string();
+    let uri_path = match full_path.strip_prefix(prefix) {
+        Some("") => "/".to_string(),
+        Some(r) => r.to_string(),
+        None => return text(StatusCode::NOT_FOUND, "not found"),
+    };
     let query = req.uri().query().unwrap_or("").to_string();
     // 1. explicit .php script
     let mut target = locate_script(root, &uri_path);
@@ -136,15 +153,15 @@ pub async fn serve_php(root: &Path, pool: &Arc<FcgiPool>, req: Request<Incoming>
     if target.is_none() {
         if let Some(p) = resolve(root, &uri_path) {
             if p.is_file() {
-                return serve_static(root, &req).await;
+                return serve_static_at(root, &uri_path, &req).await;
             }
             if p.is_dir() {
-                let ip = p.join("index.php");
+                let ip = p.join(index);
                 if ip.is_file() {
-                    let sn = format!("{}/index.php", uri_path.trim_end_matches('/'));
+                    let sn = format!("{}/{index}", uri_path.trim_end_matches('/'));
                     target = Some((ip, sn, String::new()));
                 } else if p.join("index.html").is_file() {
-                    return serve_static(root, &req).await;
+                    return serve_static_at(root, &uri_path, &req).await;
                 }
             }
         } else {
@@ -155,19 +172,21 @@ pub async fn serve_php(root: &Path, pool: &Arc<FcgiPool>, req: Request<Incoming>
     let (script, script_name, path_info) = match target {
         Some(t) => t,
         None => {
-            let ip = root.join("index.php");
+            let ip = root.join(index);
             if !ip.is_file() {
                 return text(StatusCode::NOT_FOUND, "not found");
             }
-            (ip, "/index.php".to_string(), uri_path.clone())
+            (ip, format!("/{index}"), uri_path.clone())
         }
     };
 
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    merge_cookies(&mut parts.headers);
     let body = match collect_limited(body, MAX_PHP_BODY).await {
         Ok(b) => b,
         Err(r) => return r,
     };
+    let script_name = format!("{prefix}{script_name}");
     let mut params: Vec<(String, String)> = vec![
         ("GATEWAY_INTERFACE".into(), "CGI/1.1".into()),
         ("SERVER_SOFTWARE".into(), "RUSTAMP".into()),
@@ -182,9 +201,11 @@ pub async fn serve_php(root: &Path, pool: &Arc<FcgiPool>, req: Request<Incoming>
         ("QUERY_STRING".into(), query),
         ("REMOTE_ADDR".into(), peer.ip().to_string()),
         ("REMOTE_PORT".into(), peer.port().to_string()),
-        ("HTTPS".into(), "on".into()),
         ("REDIRECT_STATUS".into(), "200".into()),
     ];
+    if https {
+        params.push(("HTTPS".into(), "on".into()));
+    }
     if !path_info.is_empty() {
         params.push(("PATH_INFO".into(), path_info.clone()));
         params.push(("PATH_TRANSLATED".into(), format!("{}{}", root.display(), path_info)));
@@ -223,12 +244,25 @@ async fn collect_limited(body: Incoming, limit: usize) -> Result<Bytes, Response
     }
 }
 
+/// HTTP/2 clients (Chrome) send every cookie as its own header field. HTTP/1 backends (Apache joins repeated headers with
+/// ", ") and CGI/FastCGI (one HTTP_COOKIE) need a single `Cookie: a=1; b=2`, or PHP loses every cookie but the first.
+pub(crate) fn merge_cookies(h: &mut hyper::HeaderMap) {
+    if h.get_all(header::COOKIE).iter().count() < 2 {
+        return;
+    }
+    let joined = h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join("; ");
+    if let Ok(v) = HeaderValue::from_str(&joined) {
+        h.insert(header::COOKIE, v);
+    }
+}
+
 const HOP: [&str; 8] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
 
 pub async fn proxy(mut req: Request<Incoming>, backend: SocketAddr, host_hdr: &str, peer: SocketAddr) -> Response<Body> {
     let is_upgrade = req.headers().contains_key(header::UPGRADE);
     let client_upgrade = is_upgrade.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, body) = req.into_parts();
+    merge_cookies(&mut parts.headers);
     parts.uri = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/").parse().unwrap();
     parts.version = hyper::Version::HTTP_11;
     if !is_upgrade {
@@ -254,8 +288,9 @@ pub async fn proxy(mut req: Request<Incoming>, backend: SocketAddr, host_hdr: &s
     tokio::spawn(async move {
         let _ = conn.with_upgrades().await;
     });
-    let Ok(mut res) = sender.send_request(out).await else {
-        return text(StatusCode::BAD_GATEWAY, "RUSTAMP: backend error");
+    let mut res = match sender.send_request(out).await {
+        Ok(r) => r,
+        Err(e) => return text(StatusCode::BAD_GATEWAY, &format!("RUSTAMP: backend error ({e}). The backend at {backend} closed the connection or answered something that is not HTTP.")),
     };
     if res.status() == StatusCode::SWITCHING_PROTOCOLS {
         if let Some(cu) = client_upgrade {
@@ -279,6 +314,21 @@ pub async fn proxy(mut req: Request<Incoming>, backend: SocketAddr, host_hdr: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h2_cookie_fields_become_one_line() {
+        let mut h = hyper::HeaderMap::new();
+        h.append(header::COOKIE, HeaderValue::from_static("a=1"));
+        h.append(header::COOKIE, HeaderValue::from_static("wordpress_sec_x=tok"));
+        h.append(header::COOKIE, HeaderValue::from_static("b=2"));
+        merge_cookies(&mut h);
+        assert_eq!(h.get_all(header::COOKIE).iter().count(), 1);
+        assert_eq!(h.get(header::COOKIE).unwrap(), "a=1; wordpress_sec_x=tok; b=2");
+        let mut one = hyper::HeaderMap::new();
+        one.append(header::COOKIE, HeaderValue::from_static("x=y"));
+        merge_cookies(&mut one);
+        assert_eq!(one.get(header::COOKIE).unwrap(), "x=y");
+    }
 
     #[test]
     fn traversal_blocked() {

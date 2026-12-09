@@ -9,6 +9,9 @@ use std::{
 
 use serde_json::Value;
 
+/// Bumped when the control API gains endpoints the desktop app needs. The app restarts an older daemon it finds running.
+pub const API_LEVEL: u64 = 2;
+
 /// Call the daemon whose data directory is `dir`. Returns the JSON body on 2xx, else the API error text.
 pub fn call_with(dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let cfg = crate::load(dir).map_err(|e| e.to_string())?;

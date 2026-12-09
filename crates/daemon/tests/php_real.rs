@@ -29,7 +29,7 @@ echo json_encode(['method'=>$_SERVER['REQUEST_METHOD'],'script'=>$_SERVER['SCRIP
     .unwrap();
     let dir = std::env::temp_dir().join(format!("rustamp-phpreal-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let cfg = Config { http_port: 18082, https_port: 18445, control_port: 18098, sites: vec![] };
+    let cfg = Config { http_port: 18082, https_port: 18445, control_port: 18098, sites: vec![], ..Config::default() };
     rustamp_core::save(&dir, &cfg).unwrap();
     let running = rustamp_daemon::start(&dir).await.unwrap();
     running

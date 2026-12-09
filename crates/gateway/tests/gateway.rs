@@ -179,7 +179,7 @@ async fn ca_persists_and_reloaded_ca_still_validates() {
 async fn http_redirect_keeps_path() {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(serve_http_redirect(l, 8444));
+    tokio::spawn(serve_http_redirect(l, 8444, Router::default()));
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(b"GET /p?q=1 HTTP/1.1\r\nHost: a.test:8081\r\nConnection: close\r\n\r\n").await.unwrap();
     let mut out = String::new();

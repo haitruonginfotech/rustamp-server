@@ -25,7 +25,7 @@ const HELP: &str = "rustamp — RUSTAMP Server CLI
 
 USAGE
   rustamp status                         daemon state and sites
-  rustamp add <name> --static <dir>      serve a folder as https://<name>.test
+  rustamp add <name> --static <dir>      serve a folder as https://<name>.local
   rustamp add <name> --php <dir> [--php-dir <dir-with-php-cgi>]
   rustamp add <name> --proxy <port>      reverse proxy to 127.0.0.1:<port>
   rustamp remove <name>                  unregister a site (files are never deleted)
@@ -34,7 +34,7 @@ USAGE
   rustamp reload                         re-apply config
   rustamp ca                             print the CA certificate path
   rustamp trust                          trust the CA for the current Windows user (certutil -user)
-  rustamp hosts [--apply|--remove]       print / write / remove the *.test lines in the hosts file (needs Administrator)
+  rustamp hosts [--apply|--remove]       print / write / remove the *.local / *.test lines in the hosts file (needs Administrator)
 ";
 
 fn run(a: &[String]) -> Result<(), String> {
@@ -121,7 +121,7 @@ fn add(a: &[String]) -> Result<(), String> {
     call("POST", "/api/sites", Some(body))?;
     let d = rustamp_core::normalize_domain(name).map_err(|e| e.to_string())?;
     let cfg = rustamp_core::load(&rustamp_core::data_dir()).unwrap_or_default();
-    println!("added https://{d}:{}", cfg.https_port);
+    if cfg.https_port == 443 { println!("added https://{d}"); } else { println!("added https://{d}:{}", cfg.https_port); }
     println!("next: `rustamp hosts --apply` (Administrator) so {d} resolves, and `rustamp trust` once for the CA");
     Ok(())
 }
@@ -147,7 +147,7 @@ fn trust() -> Result<(), String> {
     }
     println!("Adding the RUSTAMP CA to the CURRENT USER trust store (Windows will show a security prompt)...");
     let st = Command::new("certutil").args(["-user", "-addstore", "Root"]).arg(&p).status().map_err(|e| e.to_string())?;
-    if st.success() { println!("done. The CA is restricted to *.test names."); Ok(()) } else { Err("certutil failed".into()) }
+    if st.success() { println!("done. The CA is restricted to *.local (and legacy *.test) names."); Ok(()) } else { Err("certutil failed".into()) }
 }
 
 pub fn hosts_block(domains: &[String]) -> String {

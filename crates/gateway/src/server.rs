@@ -40,7 +40,7 @@ impl std::fmt::Debug for Resolver {
 impl ResolvesServerCert for Resolver {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name()?.to_ascii_lowercase();
-        if !self.router.contains(&name) {
+        if !self.router.contains(&name) && !(self.router.has_mount() && crate::router::is_local_host(&name)) {
             return None;
         }
         if let Some(c) = self.cache.read().unwrap().get(&name) {
@@ -73,6 +73,9 @@ async fn handle(req: Request<Incoming>, router: Router, peer: SocketAddr, https_
         .or_else(|| req.uri().authority().map(|a| a.to_string()))
         .unwrap_or_default();
     let host = host_hdr.rsplit_once(':').map(|(h, _)| h).unwrap_or(&host_hdr).to_ascii_lowercase();
+    if let Some(m) = router.mount_for(&host, req.uri().path()) {
+        return Ok(serve_mount(m, req, peer, &host, https_port, true).await);
+    }
     let Some(backend) = router.get(&host) else {
         return Ok(text(StatusCode::NOT_FOUND, "RUSTAMP: unknown host"));
     };
@@ -81,6 +84,19 @@ async fn handle(req: Request<Incoming>, router: Router, peer: SocketAddr, https_
         Backend::Php { root, pool } => handlers::serve_php(&root, &pool, req, peer, &host, https_port).await,
         Backend::Proxy { addr } => handlers::proxy(req, addr, &host_hdr, peer).await,
     })
+}
+
+/// /tool → /tool/ (relative links need the slash), otherwise run the mounted PHP app.
+async fn serve_mount(m: crate::router::Mount, req: Request<Incoming>, peer: SocketAddr, host: &str, port: u16, https: bool) -> Response<Body> {
+    if req.uri().path() == m.prefix {
+        let q = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+        let mut r = text(StatusCode::MOVED_PERMANENTLY, "");
+        if let Ok(v) = HeaderValue::from_str(&format!("{}/{q}", m.prefix)) {
+            r.headers_mut().insert(header::LOCATION, v);
+        }
+        return r;
+    }
+    handlers::serve_php_at(&m.root, &m.pool, req, peer, host, port, &m.prefix, &m.index, https).await
 }
 
 pub async fn serve_https(listener: TcpListener, cfg: Arc<ServerConfig>, router: Router) {
@@ -100,11 +116,18 @@ pub async fn serve_https(listener: TcpListener, cfg: Arc<ServerConfig>, router: 
 }
 
 /// Plain HTTP: redirect to https://<host>[:https_port]<path>.
-pub async fn serve_http_redirect(listener: TcpListener, https_port: u16) {
+pub async fn serve_http_redirect(listener: TcpListener, https_port: u16, router: Router) {
+    let listener_port = listener.local_addr().map(|a| a.port()).unwrap_or(80);
     loop {
-        let Ok((tcp, _)) = listener.accept().await else { continue };
+        let Ok((tcp, peer)) = listener.accept().await else { continue };
+        let router = router.clone();
         tokio::spawn(async move {
-            let svc = service_fn(move |req: Request<Incoming>| async move {
+            let svc = service_fn(move |req: Request<Incoming>| { let router = router.clone(); async move {
+                let hh = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                let local = hh.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h).unwrap_or(&hh).to_ascii_lowercase();
+                if let Some(m) = router.mount_for(&local, req.uri().path()) {
+                    return Ok::<_, hyper::Error>(serve_mount(m, req, peer, &local, listener_port, false).await);
+                }
                 let host = req
                     .headers()
                     .get(header::HOST)
@@ -120,7 +143,7 @@ pub async fn serve_http_redirect(listener: TcpListener, https_port: u16) {
                     r.headers_mut().insert(header::LOCATION, v);
                 }
                 Ok::<_, hyper::Error>(r)
-            });
+            }});
             let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tcp), svc).await;
         });
     }

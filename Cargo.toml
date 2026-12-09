@@ -5,7 +5,7 @@ exclude = ["apps/desktop"]
 # apps/desktop (Tauri) is intentionally NOT a workspace member: it is built on Windows with its own toolchain.
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 license = "MIT"
 publish = false

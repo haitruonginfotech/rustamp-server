@@ -19,6 +19,8 @@ pub fn php_cgi_name() -> &'static str {
 #[derive(Debug, Serialize, Clone)]
 pub struct PhpRuntime {
     pub dir: PathBuf,
+    /// Top-level folder of the build (what "Move to RUSTAMP" moves). Equals `dir` for Laragon, the parent build folder for LocalWP.
+    pub build: PathBuf,
     pub origin: String,
 }
 
@@ -45,7 +47,7 @@ pub fn discover(extra_roots: &[PathBuf]) -> Vec<PhpRuntime> {
             // Laragon: <root>/php-8.x/php-cgi.exe ; Local: <root>/php-8.x/bin/win32/php-cgi.exe
             for cand in [p.clone(), p.join("bin").join("win32"), p.join("bin")] {
                 if cand.join(php_cgi_name()).is_file() {
-                    out.push(PhpRuntime { dir: cand, origin: origin.to_string() });
+                    out.push(PhpRuntime { dir: cand, build: p.clone(), origin: origin.to_string() });
                     break;
                 }
             }
@@ -55,17 +57,22 @@ pub fn discover(extra_roots: &[PathBuf]) -> Vec<PhpRuntime> {
 }
 
 /// Pick `n` free loopback ports in 10000–19999 (outside Windows' dynamic range).
+/// A port is only probed, not held, so two callers could be handed the same one before either binds it
+/// (an Apache site and a php-cgi worker, say). The shared cursor makes every call continue where the last stopped.
 pub fn free_ports(n: usize) -> Vec<u16> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let mut v = vec![];
-    let mut p: u32 = 10000 + (std::process::id() % 7000);
-    while v.len() < n {
-        if p > 19999 {
-            p = 10000;
-        }
+    let mut tried = 0;
+    while v.len() < n && tried < 10000 {
+        let c = NEXT.fetch_add(1, Ordering::Relaxed);
+        let c = if c == 0 { 10000 + std::process::id() % 7000 } else { c };
+        let p = 10000 + (c - 10000) % 10000;
+        NEXT.store(p + 1, Ordering::Relaxed);
+        tried += 1;
         if std::net::TcpListener::bind(("127.0.0.1", p as u16)).is_ok() {
             v.push(p as u16);
         }
-        p += 1;
     }
     v
 }
@@ -129,4 +136,18 @@ pub async fn spawn_workers(php_dir: &Path, n: usize) -> Result<PhpWorkers, Strin
         }
     }
     Ok(PhpWorkers { pool: Arc::new(FcgiPool::new(addrs)), _cancel: tx })
+}
+
+#[cfg(test)]
+mod port_tests {
+    #[test]
+    fn ports_are_never_handed_out_twice() {
+        let a = super::free_ports(5);
+        let b = super::free_ports(5);
+        let mut all: Vec<u16> = a.into_iter().chain(b).collect();
+        let n = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), n);
+    }
 }

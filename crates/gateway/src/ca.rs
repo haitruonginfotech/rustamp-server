@@ -8,7 +8,7 @@ use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use time::{Duration, OffsetDateTime};
 
-/// Local development CA, constrained to the `.test` DNS subtree so a leaked key
+/// Local development CA, constrained to the `.local` (and legacy `.test`) DNS subtrees so a leaked key
 /// cannot be used to impersonate public sites.
 pub struct LocalCa {
     issuer: Issuer<'static, KeyPair>,
@@ -26,7 +26,13 @@ fn ca_params(tld: &str, not_before: OffsetDateTime) -> CertificateParams {
     dn.push(DnType::OrganizationName, "RUSTAMP Server");
     p.distinguished_name = dn;
     p.name_constraints = Some(NameConstraints {
-        permitted_subtrees: vec![GeneralSubtree::DnsName(tld.to_string())],
+        permitted_subtrees: {
+            let mut v: Vec<String> = vec![tld.to_string(), "local".into(), "test".into(), "localhost".into()];
+            v.dedup();
+            v.sort();
+            v.dedup();
+            v.into_iter().map(GeneralSubtree::DnsName).collect()
+        },
         excluded_subtrees: vec![],
     });
     p.not_before = not_before;
@@ -48,6 +54,13 @@ impl LocalCa {
     /// Load `ca.pem` + `ca.key` from `dir`, or create and save them.
     pub fn load_or_create(dir: &Path, tld: &str) -> std::io::Result<Self> {
         let (cp, kp) = (dir.join("ca.pem"), dir.join("ca.key"));
+        // A CA made before `.local` support only allows `.test`: replace it once (old files kept as *.bak). The marker records the allowed names.
+        let marker = dir.join("ca.names");
+        let want = "local,localhost,test";
+        if cp.exists() && kp.exists() && fs::read_to_string(&marker).map(|m| m.trim() != want).unwrap_or(true) {
+            let _ = fs::rename(&cp, dir.join("ca.pem.bak"));
+            let _ = fs::rename(&kp, dir.join("ca.key.bak"));
+        }
         if cp.exists() && kp.exists() {
             let cert_pem = fs::read_to_string(&cp)?;
             let key_pem = fs::read_to_string(&kp)?;
@@ -61,6 +74,7 @@ impl LocalCa {
         let ca = Self::generate(tld);
         fs::write(&cp, &ca.cert_pem)?;
         write_private(&kp, &ca.key_pem)?;
+        fs::write(&marker, "local,localhost,test")?;
         Ok(ca)
     }
 

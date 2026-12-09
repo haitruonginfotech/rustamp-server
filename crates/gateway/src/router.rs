@@ -14,9 +14,23 @@ pub enum Backend {
     Proxy { addr: SocketAddr },
 }
 
+/// A PHP app served under a URL prefix on the local names (localhost, 127.0.0.1), like Laragon's /phpmyadmin.
+#[derive(Clone)]
+pub struct Mount {
+    pub prefix: String,
+    pub root: PathBuf,
+    pub pool: Arc<FcgiPool>,
+    /// Script PHP starts with for a folder URL (index.php, adminer.php…).
+    pub index: String,
+}
+
+pub fn is_local_host(h: &str) -> bool {
+    matches!(h.trim_start_matches('[').trim_end_matches(']'), "localhost" | "127.0.0.1" | "::1")
+}
+
 /// Host → backend table. Cheap to clone; supports atomic hot reload.
 #[derive(Clone, Default)]
-pub struct Router(Arc<RwLock<HashMap<String, Backend>>>);
+pub struct Router(Arc<RwLock<HashMap<String, Backend>>>, Arc<RwLock<Vec<Mount>>>);
 
 impl Router {
     pub fn set(&self, host: &str, b: Backend) {
@@ -34,6 +48,19 @@ impl Router {
     /// Replace the whole table in one step (no window where a site is missing).
     pub fn replace_all(&self, table: HashMap<String, Backend>) {
         *self.0.write().unwrap() = table.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+    }
+    pub fn set_mounts(&self, m: Vec<Mount>) {
+        *self.1.write().unwrap() = m;
+    }
+    /// The mounted app when `host` is a local name and `path` lies under its prefix.
+    pub fn mount_for(&self, host: &str, path: &str) -> Option<Mount> {
+        if !is_local_host(host) {
+            return None;
+        }
+        self.1.read().unwrap().iter().find(|m| path == m.prefix || path.strip_prefix(&m.prefix).is_some_and(|r| r.starts_with('/'))).cloned()
+    }
+    pub fn has_mount(&self) -> bool {
+        !self.1.read().unwrap().is_empty()
     }
     pub fn hosts(&self) -> Vec<String> {
         let mut v: Vec<_> = self.0.read().unwrap().keys().cloned().collect();

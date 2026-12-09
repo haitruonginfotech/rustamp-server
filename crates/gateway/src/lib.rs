@@ -8,7 +8,7 @@ pub mod server;
 
 pub use ca::LocalCa;
 pub use fastcgi::FcgiPool;
-pub use router::{Backend, Router};
+pub use router::{Backend, Mount, Router, is_local_host};
 pub use server::{serve_http_redirect, serve_https, tls_config};
 
 use bytes::Bytes;

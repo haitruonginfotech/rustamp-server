@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Main window: core IPC only. All privileged work lives in the commands in src/main.rs.","local":true,"windows":["main"],"permissions":["core:default","updater:default","process:allow-restart"]}}

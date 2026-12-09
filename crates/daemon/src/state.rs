@@ -12,12 +12,23 @@ use rustls::ServerConfig;
 use tokio::sync::Mutex;
 
 use crate::php::{self, PhpWorkers};
+use crate::phpman;
 
 pub struct Daemon {
     pub dir: PathBuf,
     pub started: Instant,
     pub token: String,
     pub shutdown: tokio::sync::Notify,
+    /// PHP download/install jobs (progress shown in the UI).
+    pub downloads: Arc<phpman::Jobs>,
+    /// Cached official release list (fetched at most every 10 minutes).
+    pub releases: Mutex<Option<(Instant, Vec<phpman::Release>)>>,
+    /// Release lists of the other runtimes (nginx, nodejs), cached for ten minutes.
+    pub stack_releases: Mutex<std::collections::HashMap<&'static str, (Instant, Vec<crate::stack::Release>)>>,
+    /// The database server RUSTAMP started (if any).
+    pub db: Mutex<Option<crate::dbman::Running>>,
+    /// Handles of the HTTP and HTTPS listeners, so the ports can be changed while running.
+    pub gateway: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
     ca: Arc<LocalCa>,
     router: Router,
     inner: Mutex<Inner>,
@@ -27,7 +38,12 @@ pub struct Daemon {
 struct Inner {
     cfg: Config,
     php: HashMap<String, (Site, PhpWorkers)>,
+    apps: HashMap<String, (Site, crate::apps::AppProc)>,
+    web: HashMap<&'static str, crate::webserver::WebProc>,
+    web_ports: HashMap<String, u16>,
     errors: HashMap<String, String>,
+    /// Folder names of the database tools mounted by the last reconcile.
+    tools: Vec<String>,
 }
 
 pub fn php_worker_count() -> usize {
@@ -44,9 +60,14 @@ impl Daemon {
             started: Instant::now(),
             token: load_or_create_token(dir)?,
             shutdown: tokio::sync::Notify::new(),
+            downloads: Arc::new(Default::default()),
+            releases: Mutex::new(None),
+            stack_releases: Mutex::new(Default::default()),
+            db: Mutex::new(None),
+            gateway: std::sync::Mutex::new(Vec::new()),
             ca,
             router,
-            inner: Mutex::new(Inner { cfg, php: HashMap::new(), errors: HashMap::new() }),
+            inner: Mutex::new(Inner { cfg, php: HashMap::new(), apps: HashMap::new(), web: HashMap::new(), web_ports: HashMap::new(), errors: HashMap::new(), tools: Vec::new() }),
             tls,
         })
     }
@@ -96,13 +117,34 @@ impl Daemon {
         let mut table: HashMap<String, Backend> = HashMap::new();
         let mut errors = HashMap::new();
         let mut keep: HashMap<String, (Site, PhpWorkers)> = HashMap::new();
+        let mut web_sites: HashMap<&'static str, Vec<crate::webserver::WebSite>> = HashMap::new();
+        let mut keep_apps: HashMap<String, (Site, crate::apps::AppProc)> = HashMap::new();
         for site in &cfg.sites {
             match &site.kind {
                 SiteKind::Static { root } => {
-                    table.insert(site.domain.clone(), Backend::Static { root: root.clone() });
+                    match self.web_site(&mut g.web_ports, &cfg, site, root, vec![], None) {
+                        Ok(Some((kind, ws))) => {
+                            table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], ws.port)) });
+                            web_sites.entry(kind).or_default().push(ws);
+                        }
+                        Ok(None) => {
+                            table.insert(site.domain.clone(), Backend::Static { root: root.clone() });
+                        }
+                        Err(e) => {
+                            errors.insert(site.domain.clone(), e);
+                        }
+                    }
                 }
                 SiteKind::Proxy { port } => {
                     table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], *port)) });
+                }
+                SiteKind::App { root, runtime_dir, cmd, port, .. } => {
+                    let proc = match g.apps.remove(&site.domain) {
+                        Some((old, p)) if old == *site => p,
+                        _ => crate::apps::spawn(root.clone(), runtime_dir.clone(), cmd.clone(), *port, cfg.logs_dir().join(format!("{}.log", site.domain))),
+                    };
+                    table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], *port)) });
+                    keep_apps.insert(site.domain.clone(), (site.clone(), proc));
                 }
                 SiteKind::Php { root, php_dir } => {
                     let workers = match g.php.remove(&site.domain) {
@@ -116,16 +158,125 @@ impl Daemon {
                         },
                     };
                     if let Some(w) = workers {
-                        table.insert(site.domain.clone(), Backend::Php { root: root.clone(), pool: w.pool.clone() });
+                        match self.web_site(&mut g.web_ports, &cfg, site, root, w.pool.addrs().to_vec(), Some(php_dir)) {
+                            Ok(Some((kind, ws))) => {
+                                table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], ws.port)) });
+                                web_sites.entry(kind).or_default().push(ws);
+                            }
+                            Ok(None) => {
+                                table.insert(site.domain.clone(), Backend::Php { root: root.clone(), pool: w.pool.clone() });
+                            }
+                            Err(e) => {
+                                errors.insert(site.domain.clone(), e);
+                            }
+                        }
                         keep.insert(site.domain.clone(), (site.clone(), w));
                     }
                 }
             }
         }
+        // Database tools in <root>/apps (phpMyAdmin, Adminer, AdminNeo…) are mounted at /<folder> on localhost,
+        // sharing two PHP workers of the preferred PHP.
+        let mut mounts = Vec::new();
+        let found = crate::dbtools::scan(&cfg.root());
+        g.tools = found.iter().map(|t| t.name.clone()).collect();
+        if !found.is_empty() {
+            if let Some(php_dir) = crate::phpman::preferred(&crate::phpman::installed(&cfg.bin_dir("php"), cfg.default_php.as_deref())).map(|i| i.dir.clone()) {
+                let key = "\u{0}tools".to_string();
+                let site = Site { domain: key.clone(), kind: SiteKind::Php { root: cfg.root().join("apps"), php_dir: php_dir.clone() }, server: None };
+                let _ = crate::phpman::ensure_ini(&php_dir);
+                let workers = match g.php.remove(&key) {
+                    Some((old, w)) if old == site => Some(w),
+                    _ => php::spawn_workers(&php_dir, 2).await.ok(),
+                };
+                if let Some(w) = workers {
+                    for t in &found {
+                        crate::dbtools::prepare(t, cfg.db_port, &cfg.db_user, &cfg.db_pass);
+                        mounts.push(rustamp_gateway::Mount { prefix: format!("/{}", t.name), root: t.root.clone(), pool: w.pool.clone(), index: t.entry.clone() });
+                    }
+                    keep.insert(key, (site, w));
+                }
+            }
+        }
         // Anything left in g.php belongs to removed/changed sites: dropping it stops the workers.
         g.php = keep;
+        g.apps = keep_apps;
+        // Nginx / Apache: one process per server, restarted only when its generated config changes.
+        for kind in ["nginx", "apache"] {
+            let list = web_sites.remove(kind).unwrap_or_default();
+            if list.is_empty() {
+                g.web.remove(kind);
+                continue;
+            }
+            let k = crate::stack::kind(kind).unwrap();
+            let Some(item) = crate::stack::installed(&cfg.bin_dir(kind), k, cfg.defaults.get(kind).map(String::as_str)).into_iter().find(|i| i.is_default) else { continue };
+            let base = item.exe.parent().map(|d| if d.file_name().map(|n| n.eq_ignore_ascii_case("bin") || n.eq_ignore_ascii_case("sbin")).unwrap_or(false) { d.parent().unwrap_or(d) } else { d }).unwrap_or(&item.dir).to_path_buf();
+            let prefix = cfg.root().join("conf").join(kind);
+            let conf = if kind == "nginx" { crate::webserver::nginx_conf(&base, &prefix, &list) } else { crate::webserver::apache_conf(&base, &prefix, &list) };
+            let hash = crate::webserver::conf_hash(&conf, &item.exe);
+            if g.web.get(kind).map(|p| p.conf_hash) == Some(hash) {
+                continue;
+            }
+            g.web.remove(kind); // stops the old one first so the ports are free
+            match crate::webserver::spawn(kind, item.exe.clone(), base, prefix, conf) {
+                Ok(p) => {
+                    g.web.insert(kind, p);
+                }
+                Err(e) => {
+                    for w in &list {
+                        errors.insert(w.domain.clone(), format!("cannot start {kind}: {e}"));
+                    }
+                }
+            }
+        }
         g.errors = errors;
         self.router.replace_all(table);
+        self.router.set_mounts(mounts);
+    }
+
+    /// If the site asks for Nginx/Apache and that server is installed, give it a private port; Ok(None) = the gateway serves it.
+    fn web_site(&self, ports: &mut HashMap<String, u16>, cfg: &Config, site: &Site, root: &Path, php: Vec<SocketAddr>, php_dir: Option<&Path>) -> Result<Option<(&'static str, crate::webserver::WebSite)>, String> {
+        let kind: &'static str = match site.server.as_deref() {
+            Some("nginx") => "nginx",
+            Some("apache") => "apache",
+            _ => return Ok(None),
+        };
+        let k = crate::stack::kind(kind).unwrap();
+        if crate::stack::installed(&cfg.bin_dir(kind), k, cfg.defaults.get(kind).map(String::as_str)).is_empty() {
+            return Err(format!("{kind} is not installed: add it on the Server page, or switch this site back to the gateway"));
+        }
+        let port = *ports.entry(site.domain.clone()).or_insert_with(|| php::free_ports(1)[0]);
+        Ok(Some((kind, crate::webserver::WebSite { domain: site.domain.clone(), root: root.to_path_buf(), php, php_cgi: php_dir.map(|d| d.join(php::php_cgi_name())), port })))
+    }
+
+    /// Pushes the saved database account into everything RUSTAMP generated: the tools in apps and the wp-config.php
+    /// of WordPress sites it installed. Returns how many sites were updated.
+    pub async fn sync_account(&self) -> usize {
+        let cfg = self.config().await;
+        for t in crate::dbtools::scan(&cfg.root()) {
+            crate::dbtools::prepare(&t, cfg.db_port, &cfg.db_user, &cfg.db_pass);
+        }
+        let mut n = 0;
+        for s in &cfg.sites {
+            if let SiteKind::Php { root, .. } = &s.kind {
+                if crate::wpman::update_wp_config(root, &cfg.db_user, &cfg.db_pass, cfg.db_port) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Re-scan <root>/apps and reconcile when a tool folder appeared or went away.
+    pub async fn refresh_tools(&self) {
+        let (root, mounted) = {
+            let g = self.inner.lock().await;
+            (g.cfg.root(), g.tools.clone())
+        };
+        let now: Vec<String> = crate::dbtools::scan(&root).into_iter().map(|t| t.name).collect();
+        if now != mounted {
+            self.reconcile().await;
+        }
     }
 
     pub fn running_hosts(&self) -> Vec<String> {
