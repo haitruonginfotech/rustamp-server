@@ -1,3 +1,6 @@
+//! End-to-end tests. They fake runtimes with symlinks to /usr/bin/*, so they only build and run on Unix.
+#![cfg(unix)]
+
 use std::{path::PathBuf, sync::Arc};
 
 use bytes::Bytes;
