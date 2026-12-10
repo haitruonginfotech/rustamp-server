@@ -270,10 +270,19 @@ async fn ensure_trust() -> Result<String, String> {
 
 /// Run `rustamp hosts --apply` elevated. Windows shows a UAC prompt; nothing happens unless the user approves it.
 #[tauri::command]
-async fn apply_hosts() -> Result<String, String> {
+async fn apply_hosts(only_if_needed: Option<bool>) -> Result<String, String> {
     let cli = find_bin("rustamp").ok_or("rustamp(.exe) not found next to the app or in target/")?;
     if !cfg!(windows) {
         return Err("run `sudo rustamp hosts --apply` in a terminal".into());
+    }
+    if only_if_needed.unwrap_or(false) {
+        // Reading the hosts file needs no elevation: skip the UAC prompt when every site is already listed.
+        let mut chk = Command::new(&cli);
+        chk.args(["hosts", "--check"]);
+        hide(&mut chk);
+        if chk.status().map(|s| s.success()).unwrap_or(false) {
+            return Ok("hosts file already up to date".into());
+        }
     }
     let script = format!("Start-Process -FilePath '{}' -ArgumentList 'hosts','--apply' -Verb RunAs -Wait", cli.display().to_string().replace('\'', "''"));
     let mut c = Command::new("powershell");

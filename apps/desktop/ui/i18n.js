@@ -107,6 +107,9 @@ const VI = {
   "Lets your browser open <code>https://*.local</code> without warnings. Limited to <code>.local</code> names, installed for your user only.": "Để trình duyệt mở <code>https://*.local</code> không bị cảnh báo. Chỉ áp dụng cho tên <code>.local</code>, chỉ cài cho người dùng hiện tại.",
   "Writes one managed block to the Windows hosts file (backup first). Windows will ask for administrator approval.": "Ghi một khối do RUSTAMP quản lý vào file hosts của Windows (có sao lưu trước). Windows sẽ hỏi quyền quản trị.",
   "Point RUSTAMP at a PHP, static or proxied project and it is served on a clean <code>.local</code> address.": "Trỏ RUSTAMP tới dự án PHP, tĩnh hoặc proxy và nó được phục vụ ở địa chỉ <code>.local</code> gọn gàng.",
+  "The site was created, but the hosts file was not updated: {e}": "Đã tạo trang web, nhưng chưa cập nhật được file hosts: {e}",
+  "The hosts file was not updated: {e}": "Chưa cập nhật được file hosts: {e}",
+  "Updating the hosts file…": "Đang cập nhật file hosts…",
   "Trust RUSTAMP CA": "Tin cậy RUSTAMP CA", "Update hosts file": "Cập nhật file hosts", "View all": "Xem tất cả", "Your sites": "Trang web của bạn",
   "Status": "Trạng thái", "Site": "Trang web", "Type": "Loại", "PHP": "PHP", "Static": "Tĩnh", "Proxy": "Proxy",
   // sites

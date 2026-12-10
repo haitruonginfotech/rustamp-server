@@ -3,7 +3,7 @@ import {
   Sidebar, TopHeader, AppShell, showModal, closeModal, confirmDialog, toast, initOverlays, initTheme, setTheme, getTheme,
 } from "./components.js";
 import { t, getLang, setLang } from "./i18n.js";
-import { ctx, api, invoke as tauriInvoke } from "./ctx.js";
+import { ctx, api, invoke as tauriInvoke, syncHosts } from "./ctx.js";
 import { phpPage, PHP_ACTIONS, loadPhp, loadReleases, phpBusy, phpInput } from "./phpmgr.js";
 import { SITEPHP_ACTIONS, loadSitePhp, sitePhpInput } from "./sitephp.js";
 import { loadStack, stackSection, stackBusy, STACK_ACTIONS } from "./stack.js";
@@ -427,7 +427,7 @@ const ACTIONS = {
   },
   "site-remove": async (a) => {
     if (!(await confirmDialog({ title: t("Remove {d}?", { d: a }), text: t("The site is removed from RUSTAMP. Your files are not deleted."), confirmLabel: t("Remove site"), danger: true }))) return;
-    try { await invoke("remove_site", { domain: a }); toast(t("{d} removed", { d: a })); await refresh(true); } catch (e) { toast(String(e), "bad"); }
+    try { await invoke("remove_site", { domain: a }); toast(t("{d} removed", { d: a })); await refresh(true); const h = await syncHosts(); if (!h.ok) toast(t("The hosts file was not updated: {e}", { e: h.msg }), "warn"); } catch (e) { toast(String(e), "bad"); }
   },
   "ports-refresh": () => loadPorts(true),
   "port-inspect": (a) => { const r = findPort(a); if (r) inspectPort(r); },

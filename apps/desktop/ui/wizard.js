@@ -1,6 +1,6 @@
 import { esc, icon, Button, showModal, closeModal, toast } from "./components.js";
 import { t } from "./i18n.js";
-import { ctx, api, invoke } from "./ctx.js";
+import { ctx, api, invoke, syncHosts } from "./ctx.js";
 import { loadDb, dbRunning, dbInfo, randomPass, trackWordpress } from "./dbpage.js";
 
 // Add Site wizard: Name → Type (icon tiles) → Domain → Folder → Environment (Preferred | Custom), like LocalWP.
@@ -177,8 +177,11 @@ async function submit() {
     closeModal();
     toast((r.root ? t("Site created in {p}", { p: r.root }) : t("Site added. Finish setup in Settings if you haven't (certificate + hosts).")) + dbMsg);
     await ctx.refresh(true);
+    hostsNote(await syncHosts());
   } catch (e) { err.textContent = String(e); }
 }
+
+function hostsNote(r) { if (!r.ok) toast(t("The site was created, but the hosts file was not updated: {e}", { e: r.msg }), "warn"); }
 
 async function createWordpress(body, wp, err) {
   const go = $("wiz-go"); if (go) go.disabled = true;
@@ -190,6 +193,8 @@ async function createWordpress(body, wp, err) {
     const srv = W.env === "custom" ? $("f-server")?.value : defaultServer();
     if (srv && srv !== "gateway") { try { await api("POST", `/api/sites/${r.domain}/server`, { server: srv }); } catch (e) { toast(String(e), "bad"); } }
     await ctx.refresh(true);
+    busy(t("Updating the hosts file…"));
+    hostsNote(await syncHosts());
     let job;
     try { job = await api("POST", "/api/wordpress/install", { domain: r.domain, ...wp }); }
     catch (e) { err.classList.add("err"); err.textContent = t("The site was created, but WordPress could not be installed: {e}", { e: String(e) }); if (go) { go.hidden = true; } return; }

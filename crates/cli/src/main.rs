@@ -34,7 +34,7 @@ USAGE
   rustamp reload                         re-apply config
   rustamp ca                             print the CA certificate path
   rustamp trust                          trust the CA for the current Windows user (certutil -user)
-  rustamp hosts [--apply|--remove]       print / write / remove the *.local / *.test lines in the hosts file (needs Administrator)
+  rustamp hosts [--check|--apply|--remove] print / check / write / remove the *.local / *.test lines in the hosts file (needs Administrator)
 ";
 
 fn run(a: &[String]) -> Result<(), String> {
@@ -179,6 +179,14 @@ pub fn replace_block(existing: &str, block: Option<&str>) -> String {
     format!("{before}{}{after}", block.unwrap_or(""))
 }
 
+/// True when the hosts file already carries exactly the managed block for `domains` (no block and no sites also counts).
+pub fn hosts_up_to_date(existing: &str, domains: &[String]) -> bool {
+    if domains.is_empty() && !existing.contains(BEGIN) {
+        return true;
+    }
+    replace_block(existing, Some(&hosts_block(domains))).replace("\r\n", "\n") == existing.replace("\r\n", "\n")
+}
+
 fn hosts_path() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\drivers\etc\hosts")
@@ -197,6 +205,17 @@ fn hosts(mode: Option<&str>) -> Result<(), String> {
             println!("# file: {}\n{block}", p.display());
             println!("(run `rustamp hosts --apply` from an Administrator terminal to write these lines)");
             Ok(())
+        }
+        Some("--check") => {
+            // No Administrator needed: reading the hosts file is allowed. Exit code 0 = nothing to do, 2 = needs `--apply`.
+            let old = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if hosts_up_to_date(&old, &domains) {
+                println!("hosts file is up to date ({} site(s))", domains.len());
+                Ok(())
+            } else {
+                println!("hosts file needs an update");
+                std::process::exit(2);
+            }
         }
         Some(m @ ("--apply" | "--remove")) => {
             let old = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -221,6 +240,19 @@ fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn up_to_date_check_matches_what_apply_writes() {
+        let orig = "127.0.0.1 localhost\r\n";
+        let d = vec!["a.local".to_string()];
+        assert!(!hosts_up_to_date(orig, &d));
+        let applied = replace_block(orig, Some(&hosts_block(&d)));
+        assert!(hosts_up_to_date(&applied, &d));
+        let two = vec!["a.local".to_string(), "b.local".to_string()];
+        assert!(!hosts_up_to_date(&applied, &two));
+        assert!(!hosts_up_to_date(&applied, &[]));
+        assert!(hosts_up_to_date(orig, &[]));
+    }
 
     #[test]
     fn hosts_block_is_idempotent_and_preserves_rest() {
