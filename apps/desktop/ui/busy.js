@@ -20,7 +20,7 @@ export async function withProgress({ title, subtitle = "", steps, delay = 300 },
     if (m === "warn") warned = true;
     log.push([m, a]); if (ov) ov[m](...a);
   };
-  const p = { start: rec("start"), done: rec("done"), warn: rec("warn"), skip: rec("skip"), bytes: rec("bytes"), get warned() { return warned; } };
+  const p = { start: rec("start"), done: rec("done"), warn: rec("warn"), skip: rec("skip"), bytes: rec("bytes"), progress: rec("progress"), get warned() { return warned; } };
   try {
     const value = await fn(p);
     clearTimeout(timer);

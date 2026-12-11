@@ -11,8 +11,8 @@ import { previewPanel, phpChooser, diskChip, faviconOf } from "./sitepreview.js"
 const tail = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 export const siteStatus = (x) => (x.error ? "error" : x.running && !x.stopped ? "running" : "stopped");
 const kindName = (x) => ({ php: "PHP", static: t("Static"), proxy: t("Proxy"), app: t("App") }[x.kind] || x.kind);
-const APP_ICON = { wordpress: "wordpress", laravel: "laravel", nodejs: "node", python: "terminal", php: "code", proxy: "proxy", static: "sites", app: "node", opencart: "sites" };
-const APP_NAME = { wordpress: "WordPress", laravel: "Laravel", nodejs: "Node.js", python: "Python", opencart: "OpenCart", php: "PHP", static: "", proxy: "", app: "" };
+const APP_ICON = { wordpress: "wordpress", laravel: "laravel", codeigniter: "codeigniter", nodejs: "node", python: "terminal", php: "php", proxy: "proxy", static: "sites", app: "node", opencart: "sites" };
+const APP_NAME = { wordpress: "WordPress", laravel: "Laravel", codeigniter: "CodeIgniter", nodejs: "Node.js", python: "Python", opencart: "OpenCart", php: "PHP", static: "", proxy: "", app: "" };
 const siteIcon = (x) => APP_ICON[x.app || x.kind] || "sites";
 export const phpVersion = (x) => (String(x.php_dir || "").match(/(\d+\.\d+(?:\.\d+)?)/) || [])[1] || "";
 const techOf = (x) => (x.kind === "php" ? "php" : x.app === "nodejs" || x.kind === "app" ? "node" : x.app === "python" ? "python" : "web");
@@ -53,8 +53,7 @@ function toolbar(x) {
   return `<div class="stoolbar">${btn({ iconName: "external", title: t("Open Website"), action: "site-open", arg: x.url, primary: true })}
     ${wp ? btn({ iconName: "wordpress", title: "WP Admin", action: "wp-login", arg: x.domain }) : ""}
     ${x.kind !== "proxy" ? btn({ iconName: x.stopped ? "play" : "stopsq", title: x.stopped ? t("Start site") : t("Stop site"), action: "site-power", arg: x.domain + "|" + (x.stopped ? "on" : "off") }) : ""}
-    ${x.root ? btn({ iconName: "folder", title: t("Open Folder"), action: "open-folder", arg: projectDir(x.root) }) : ""}
-    <button type="button" class="act act--danger" data-action="site-remove" data-arg="${esc(x.domain)}">${icon("x", 16)}<span>${esc(t("Remove site"))}</span></button></div>`;
+    ${x.root ? btn({ iconName: "folder", title: t("Open Folder"), action: "open-folder", arg: projectDir(x.root) }) : ""}</div>`;
 }
 
 /** Left column, under the preview: what kind of site this is and where it lives. */
@@ -93,7 +92,7 @@ function quickGrid(x, ui) {
     { title: t("Security & Tools"), items: [
       qtile({ iconName: "shield", title: "SSL / HTTPS", sub: String(x.url).startsWith("https") ? t("Enabled") : t("Off"), tech: "ssl", ...tab("ssl") }),
       ...(x.app === "wordpress" ? [qtile({ iconName: "wordpress", title: "WordPress", sub: t("Sign in to the dashboard"), tech: "wordpress", action: "wp-login", arg: x.domain })] : []),
-      ...(php && !["wordpress", "laravel", "opencart"].includes(x.app) ? [qtile({ iconName: "wordpress", title: t("Install WordPress"), sub: t("Into this website folder"), tech: "wordpress", action: "wp-open", arg: x.domain })] : []),
+      ...(php && !["wordpress", "laravel", "opencart", "codeigniter"].includes(x.app) ? [qtile({ iconName: "wordpress", title: t("Install WordPress"), sub: t("Into this website folder"), tech: "wordpress", action: "wp-open", arg: x.domain })] : []),
     ] },
   ].filter((g) => g.items.length);
   return `<div class="qgrid">${groups.map((g) => `<section class="qgroup"><h4>${esc(g.title)}</h4><div class="qtiles">${g.items.join("")}</div></section>`).join("")}</div>`;
@@ -141,7 +140,7 @@ function body(x, ui) {
   const tab = TABS(x).some((q) => q.id === ui.tab(x.domain)) ? ui.tab(x.domain) : "overview";
   const tabs = `<div class="stabs" role="tablist">${TABS(x).map((q) => `<button type="button" role="tab" aria-selected="${q.id === tab}" class="${q.id === tab ? "is-active" : ""}" data-action="site-tab" data-arg="${esc(x.domain + "|" + q.id)}">${esc(q.label)}</button>`).join("")}</div>`;
   const pane = tab === "php" ? sitePhpPane(x) : tab === "runtime" ? runtimeTab(x, ui) : tab === "database" ? databaseTab(x) : tab === "cron" ? cronSitePanel(x) : tab === "mail" ? mailSitePanel(x) : tab === "ssl" ? sslTab(x) : overviewTab(x, ui);
-  return `<div class="sitecard__body">${toolbar(x)}${tabs}<div class="spane" role="tabpanel">${pane}</div>${x.error ? `<p class="warn-text serr">${icon("alert", 15)} ${esc(x.error)}</p>` : ""}</div>`;
+  return `<div class="sitecard__body">${toolbar(x)}${tabs}<div class="spane" role="tabpanel">${pane}</div>${x.error ? `<p class="warn-text serr">${icon("alert", 15)} ${esc(x.error)}</p>` : ""}<div class="sfoot"><button type="button" class="linkdanger" data-action="site-remove" data-arg="${esc(x.domain)}">${esc(t("Remove this site…"))}</button></div></div>`;
 }
 
 /** rows: sites; open: Set of expanded domains; menu(x): the "..." menu; ui: { tab(domain), http, https, view }. */

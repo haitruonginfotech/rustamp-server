@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-cli"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "rustamp-core",
  "serde_json",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-daemon"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "bytes",
  "getrandom 0.3.4",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-gateway"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "bytes",
  "futures-util",

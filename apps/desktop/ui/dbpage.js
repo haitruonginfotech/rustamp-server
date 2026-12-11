@@ -144,7 +144,7 @@ export function databasesPage(pageTitle) {
   const i = DB.info;
   const title = t("Manage Databases"), sub = t("Create, edit and drop the databases on RUSTAMP's database server. Each site can have its own.");
   if (!i) return pageTitle(title, sub) + `<div class="table-wrap"><div class="empty-row">${esc(DB.err || t("Loading…"))}</div></div>`;
-  const add = Button({ label: t("Add database"), variant: "primary", action: "db-add", iconName: "plus", disabled: !i.running });
+  const add = Button({ label: t("Import .sql"), variant: "secondary", action: "db-import", iconName: "upload", disabled: !i.running }) + Button({ label: t("Add database"), variant: "primary", action: "db-add", iconName: "plus", disabled: !i.running });
   if (!i.running) {
     const starting = pending.has("db-start");
     const none = !i.engines.length;
@@ -159,7 +159,7 @@ export function databasesPage(pageTitle) {
         { label: t("Collation"), render: (x) => `<span class="mono muted">${esc(x.collation || "—")}</span>` },
         { label: t("Tables"), render: (x) => esc(x.tables) },
         { label: t("Size"), render: (x) => esc(fmtSize(x.size)) },
-        { label: "", cls: "col-actions", render: (x) => Button({ label: t("Edit"), variant: "ghost", action: "db-edit", arg: x.name }) + Button({ label: t("Drop"), variant: "ghost", action: "db-drop", arg: x.name }) },
+        { label: "", cls: "col-actions", render: (x) => Button({ label: t("Import"), variant: "ghost", action: "db-import", arg: x.name }) + Button({ label: t("Edit"), variant: "ghost", action: "db-edit", arg: x.name }) + Button({ label: t("Drop"), variant: "ghost", action: "db-drop", arg: x.name }) },
       ], rows })
     : `<div class="table-wrap"><div class="empty-row">${esc(t("No databases yet. Add one for a site."))}</div></div>`;
   return pageTitle(title, sub, add) + conn + table;
@@ -179,7 +179,66 @@ function dbForm(name) {
   });
 }
 
+function importForm(name) {
+  const dbs = DB.info?.databases || [];
+  const opts = dbs.filter((d) => !["information_schema", "performance_schema", "mysql", "sys"].includes(d)).map((d) => `<option value="${esc(d)}"${d === name ? " selected" : ""}>${esc(d)}</option>`).join("");
+  showModal({
+    title: t("Import a .sql file"),
+    body: `<form class="form" id="impf" autocomplete="off">
+      <label class="field"><span>${esc(t("SQL file"))}</span><span class="inline"><input id="imp-file" placeholder="D:\\backup\\site.sql" spellcheck="false" style="flex:1">${Button({ label: t("Browse…"), variant: "secondary", action: "db-import-browse", iconName: "folder" })}</span></label>
+      <label class="field"><span>${esc(t("Import into"))}</span><select id="imp-db"><option value="">${esc(t("Choose a database…"))}</option>${opts}</select></label>
+      <label class="field"><span>${esc(t("Or create a new database"))}</span><input id="imp-new" placeholder="${esc(t("new_database_name"))}" spellcheck="false"></label>
+      <p class="muted">${esc(t("The file is read by the database program itself, so there is no upload size and no PHP time limit. Large files can take a few minutes."))}</p></form>`,
+    footer: Button({ label: t("Cancel"), variant: "ghost", action: "close-modal" }) + Button({ label: t("Import"), variant: "primary", action: "db-import-run", iconName: "upload" }),
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const mb = (n) => (n / 1048576).toFixed(n >= 10485760 ? 0 : 1);
+const dur = (sec) => (sec >= 90 ? Math.round(sec / 60) + " " + t("min") : Math.max(1, Math.round(sec)) + " s");
+
+/** What the import is doing right now: starting the server, creating the database, then bytes read / total with speed and time left. */
+function importProgress(p, s) {
+  if (s.phase === "starting") return p.progress("i", null, t("Starting the database server…"));
+  if (s.phase === "creating") return p.progress("i", null, t("Creating the database…"));
+  const total = s.bytes || 0, sent = s.sent || 0;
+  if (!total) return p.progress("i", null, t("Importing…"));
+  if (sent >= total) return p.progress("i", 100, t("All of the file was read; the database is applying the last statements…"));
+  const speed = s.seconds > 1 ? sent / s.seconds : 0;
+  const eta = speed > 0 ? (total - sent) / speed : 0;
+  p.progress("i", (sent / total) * 100, `${Math.floor((sent / total) * 100)}% · ${mb(sent)} / ${mb(total)} MB` + (speed > 0 ? ` · ${mb(speed)} MB/s · ${t("about {t} left", { t: dur(eta) })}` : ""));
+}
+
+
 export const DB_ACTIONS = {
+  "db-import": (name) => importForm(name || ""),
+  "db-import-browse": async () => {
+    try { const p = await invoke("pick_sql"); if (p) $("imp-file").value = p; } catch (e) { toast(String(e), "bad"); }
+  },
+  "db-import-run": async () => {
+    const file = $("imp-file")?.value.trim().replace(/^"|"$/g, ""), neu = $("imp-new")?.value.trim(), pick = $("imp-db")?.value;
+    const db = neu || pick;
+    if (!file) { toast(t("Choose a .sql file"), "bad"); return; }
+    if (!db) { toast(t("Choose a database or type a new name"), "bad"); return; }
+    closeModal();
+    const name = file.split(/[\\/]/).pop();
+    const r = await withProgress({ title: t("Importing {f}", { f: name }), subtitle: t("Large files can take a few minutes. You can leave this window open and keep working."), steps: [{ id: "i", label: t("Import into {d}", { d: db }) }] }, async (p) => {
+      p.start("i");
+      await api("POST", "/api/db/import", { database: db, file, create: !!neu });
+      for (;;) {
+        await sleep(700);
+        const s = await api("GET", "/api/db/import");
+        if (s.state === "running") { importProgress(p, s); continue; }
+        await api("DELETE", "/api/db/import");
+        if (s.state === "error") throw new Error(s.error);
+        p.done("i");
+        return s;
+      }
+    });
+    if (r.ok) toast(t("Imported into {d} in {s} s", { d: db, s: r.value.seconds }));
+    await loadDb();
+  },
   "db-start": async () => {
     pending.add("db-start"); ctx.rerender();
     const r = await withProgress({ title: t("Starting the database server"), steps: [{ id: "s", label: t("Start the database server") }] }, async (p) => { p.start("s"); await api("POST", "/api/db/start"); p.done("s"); });

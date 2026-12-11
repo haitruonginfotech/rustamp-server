@@ -228,12 +228,38 @@ pub async fn run_table(client: &Path, link: &Link, db: Option<&str>, sql: &str, 
 
 /// Streams a .sql file into `db` through the client: its text never passes through anybody's context.
 pub async fn run_import(client: &Path, link: &Link, db: &str, file: &Path) -> Result<(), String> {
+    run_import_with(client, link, db, file, None).await
+}
+
+/// Like `run_import`, but the file is fed to the client in chunks through a pipe, so `progress` counts the bytes the client
+/// has taken so far (the pipe applies back-pressure, so this follows the real work closely).
+pub async fn run_import_with(client: &Path, link: &Link, db: &str, file: &Path, progress: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>) -> Result<(), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     valid_db_name(db)?;
-    let f = std::fs::File::open(file).map_err(|e| format!("cannot open {}: {e}", file.display()))?;
+    let mut f = tokio::fs::File::open(file).await.map_err(|e| format!("cannot open {}: {e}", file.display()))?;
     let mut c = base_command(client, link);
-    c.arg("--max-allowed-packet=256M").arg("-D").arg(db).stdin(Stdio::from(f)).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    c.arg("--max-allowed-packet=256M").arg("-D").arg(db).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
     hide(&mut c);
-    let out = tokio::time::timeout(Duration::from_secs(30 * 60), c.output()).await.map_err(|_| "the import took longer than 30 minutes and was stopped".to_string())?.map_err(|x| x.to_string())?;
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("could not open the client's input")?;
+    let writer = tokio::spawn(async move {
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = match f.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            if stdin.write_all(&buf[..n]).await.is_err() {
+                break; // the client stopped reading (an error in the file): its message is read below
+            }
+            if let Some(p) = &progress {
+                p.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        // `stdin` is dropped here: the client sees the end of the file
+    });
+    let out = tokio::time::timeout(Duration::from_secs(30 * 60), child.wait_with_output()).await.map_err(|_| "the import took longer than 30 minutes and was stopped".to_string())?.map_err(|x| x.to_string())?;
+    writer.abort();
     if out.status.success() { Ok(()) } else { Err(tail(&out.stderr, &[])) }
 }
 
@@ -431,9 +457,13 @@ impl Running {
 
     /// Loads a .sql dump into `db` of this server (see [`run_import`]).
     pub async fn import_file(&self, db: &str, file: &Path) -> Result<(), String> {
+        self.import_file_with(db, file, None).await
+    }
+
+    pub async fn import_file_with(&self, db: &str, file: &Path, progress: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>) -> Result<(), String> {
         let cl = self.client.as_ref().ok_or("no mysql/mariadb client program found")?;
         let link = Link { host: "127.0.0.1".into(), port: self.port, user: self.user.clone(), pass: self.pass.clone(), tls: None };
-        run_import(cl, &link, db, file).await
+        run_import_with(cl, &link, db, file, progress).await
     }
 
     /// Changes the account on the running server: every host entry of the current user gets the new password, then the

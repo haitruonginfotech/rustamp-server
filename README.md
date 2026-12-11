@@ -26,7 +26,7 @@
 
 > **Stop fighting ports. Start building.**
 
-**Project status: alpha, Windows first (v0.3.3).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
+**Project status: alpha, Windows first (v0.3.4).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
 
 ## Why RUSTAMP?
 
@@ -57,6 +57,7 @@ RUSTAMP gives you one gateway that routes local websites by hostname, so interna
 | Cron | Scheduled tasks per project |
 | Logs | Live feed of requests, PHP, database, web server, apps and mail events, plus the raw log files |
 | Backups | Database backups with a mirror folder |
+| SQL import | Import a `.sql` file from the Databases page with a live progress bar: no upload size or PHP time limit |
 | Desktop app | Live CPU / RAM / GPU / VRAM meter, tray icon, English and Vietnamese interface, self-update from GitHub Releases |
 
 Still planned: macOS and Linux, a CLI for everything the app does, a WordPress migration assistant, database restore from the backups, and Mail extras per site.

@@ -291,6 +291,13 @@ fn detect_app(kind: &str, root: Option<&std::path::Path>, runtime: Option<&str>)
         if r.join("system").join("startup.php").is_file() && r.join("catalog").is_dir() {
             return "opencart";
         }
+        // CodeIgniter 4 serves from <project>/public (spark + app/Config); CodeIgniter 3 keeps system/core/CodeIgniter.php in the web root.
+        if r.file_name().map(|n| n == "public").unwrap_or(false) && r.parent().map(|p| p.join("spark").is_file() && p.join("app").join("Config").is_dir()).unwrap_or(false) {
+            return "codeigniter";
+        }
+        if r.join("system").join("core").join("CodeIgniter.php").is_file() || (r.join("spark").is_file() && r.join("app").join("Config").is_dir()) {
+            return "codeigniter";
+        }
         if r.join("wp-config.php").is_file() || r.join("wp-includes").is_dir() || r.join("wp-content").is_dir() {
             return "wordpress";
         }
@@ -530,6 +537,23 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
             // Graceful stop (used by the app before an update): replies first, then run() tears everything down.
             d.shutdown.notify_one();
             json_resp(StatusCode::OK, json!({ "ok": true }))
+        }
+        (Method::POST, "/api/services/restart") => {
+            // The Laragon-style "restart everything": PHP workers, nginx/Apache, and the database server when it was running.
+            rustamp_core::logs::info("system", "", "restarting PHP, the web servers and the database server");
+            let db_was_running = d.db.lock().await.as_mut().map(|r| r.alive()).unwrap_or(false);
+            if db_was_running {
+                if let Some(r) = d.db.lock().await.take() {
+                    r.stop().await;
+                }
+            }
+            d.restart_php(true).await;
+            if db_was_running {
+                crate::autostart_db(&d).await;
+            }
+            let db_up = d.db.lock().await.is_some();
+            rustamp_core::logs::info("system", "", "restart finished");
+            json_resp(StatusCode::OK, json!({ "ok": true, "database": if db_was_running { if db_up { "restarted" } else { "failed" } } else { "off" } }))
         }
         (Method::POST, "/api/reload") => {
             d.reconcile().await;
@@ -1047,7 +1071,8 @@ async fn php_item(d: &Arc<Daemon>, method: Method, path: &str, body: &[u8]) -> R
             if let Err(r) = write(content) {
                 return r;
             }
-            json_resp(StatusCode::OK, json!({ "ok": true }))
+            d.restart_php(false).await;
+            json_resp(StatusCode::OK, json!({ "ok": true, "restarted": true }))
         }
         (Method::GET, "extensions") => json_resp(StatusCode::OK, json!({ "extensions": phpman::list_extensions(&inst.dir, &text) })),
         (Method::POST, "extensions") => {
@@ -1061,6 +1086,7 @@ async fn php_item(d: &Arc<Daemon>, method: Method, path: &str, body: &[u8]) -> R
             if let Err(r) = write(&phpman::set_extension(&text, &a.name, a.enabled)) {
                 return r;
             }
+            d.restart_php(false).await;
             let text = std::fs::read_to_string(&ini_path).unwrap_or_default();
             json_resp(StatusCode::OK, json!({ "extensions": phpman::list_extensions(&inst.dir, &text) }))
         }
@@ -1086,7 +1112,8 @@ async fn php_item(d: &Arc<Daemon>, method: Method, path: &str, body: &[u8]) -> R
             if let Err(r) = write(&t) {
                 return r;
             }
-            json_resp(StatusCode::OK, json!({ "ok": true, "note": "restart sites (or edit and save any site) to apply" }))
+            d.restart_php(false).await;
+            json_resp(StatusCode::OK, json!({ "ok": true, "restarted": true }))
         }
         _ => err(StatusCode::NOT_FOUND, "no such endpoint"),
     }
@@ -1225,6 +1252,16 @@ async fn db_api(d: &Arc<Daemon>, method: Method, path: &str, body: &[u8]) -> Res
             }
             json_resp(StatusCode::OK, json!({ "ok": true }))
         }
+        (Method::GET, "import") => json_resp(StatusCode::OK, crate::dbimport::status()),
+        (Method::DELETE, "import") => {
+            crate::dbimport::clear();
+            json_resp(StatusCode::OK, json!({ "ok": true }))
+        }
+        (Method::POST, "import") => match crate::dbimport::start(d, &v).await {
+            Ok(r) => json_resp(StatusCode::ACCEPTED, r),
+            Err((409, m)) => err(StatusCode::CONFLICT, m),
+            Err((_, m)) => err(StatusCode::BAD_REQUEST, m),
+        },
         (Method::POST, "databases") => {
             let Some(name) = v["name"].as_str() else { return err(StatusCode::BAD_REQUEST, "name required") };
             if let Err(x) = dbman::valid_name(name) {

@@ -37,7 +37,9 @@ USAGE
   rustamp ca                             print the CA certificate path
   rustamp trust                          trust the CA for the current Windows user (certutil -user)
   rustamp mcp                            MCP server on stdio: lets AI assistants inspect and query the local databases and read site logs
-  rustamp hosts [--check|--apply|--remove] print / check / write / remove the *.local / *.test lines in the hosts file (needs Administrator)
+  rustamp hosts [--check|--apply|--remove] print / check / write / remove the *.local / *.test lines in the hosts file (needs Administrator,
+                                         or run `--grant` once so your user may write it without a prompt)
+  rustamp hosts --grant [USER]           (Administrator, once) let USER edit the hosts file; --revoke undoes it
 ";
 
 fn run(a: &[String]) -> Result<(), String> {
@@ -53,7 +55,7 @@ fn run(a: &[String]) -> Result<(), String> {
         }
         "trust" => trust(),
         "mcp" => mcp::serve(),
-        "hosts" => hosts(a.get(1).map(String::as_str)),
+        "hosts" => hosts(&a[1..]),
         "status" | "list" => {
             let v = call("GET", "/api/status", None)?;
             println!("rustampd {} — up {}s — HTTPS :{} HTTP :{}", v["version"].as_str().unwrap_or("?"), v["uptime_secs"], v["https_port"], v["http_port"]);
@@ -199,9 +201,41 @@ fn hosts_path() -> PathBuf {
     }
 }
 
-fn hosts(mode: Option<&str>) -> Result<(), String> {
-    let cfg = rustamp_core::load(&rustamp_core::data_dir()).map_err(|e| e.to_string())?;
-    let domains: Vec<String> = cfg.sites.iter().map(|s| s.domain.clone()).collect();
+/// `--domains a,b` lets a caller that already knows the site list (the desktop app) pass it along, so an elevated run
+/// does not depend on which Windows profile it happens to start in.
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|x| x == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// Give a user Modify rights on the hosts file only (not on the folder), so later updates need no UAC prompt.
+fn hosts_access(p: &std::path::Path, user: &str, grant: bool) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("only needed on Windows; use sudo elsewhere".into());
+    }
+    let mut c = Command::new("icacls");
+    c.arg(p);
+    if grant {
+        c.arg("/grant").arg(format!("{user}:(M)"));
+    } else {
+        c.arg("/remove").arg(user);
+    }
+    let out = c.output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("icacls: {}", String::from_utf8_lossy(&out.stdout).trim()))
+    }
+}
+
+fn hosts(args: &[String]) -> Result<(), String> {
+    let mode = args.first().map(String::as_str).filter(|m| *m != "--domains");
+    let domains: Vec<String> = match flag_value(args, "--domains") {
+        Some(l) => l.split(',').map(str::trim).filter(|d| !d.is_empty()).map(String::from).collect(),
+        None => {
+            let cfg = rustamp_core::load(&rustamp_core::data_dir()).map_err(|e| e.to_string())?;
+            cfg.sites.iter().map(|s| s.domain.clone()).collect()
+        }
+    };
     let block = hosts_block(&domains);
     let p = hosts_path();
     match mode {
@@ -221,16 +255,33 @@ fn hosts(mode: Option<&str>) -> Result<(), String> {
                 std::process::exit(2);
             }
         }
+        Some("--grant") | Some("--revoke") => {
+            let user = args.get(1).filter(|x| !x.starts_with("--")).cloned().or_else(|| args.get(2).cloned()).ok_or("usage: rustamp hosts --grant DOMAIN\\USER")?;
+            hosts_access(&p, &user, mode == Some("--grant"))?;
+            println!("{} {user} on {}", if mode == Some("--grant") { "granted write access to" } else { "removed access for" }, p.display());
+            Ok(())
+        }
         Some(m @ ("--apply" | "--remove")) => {
             let old = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let bak = p.with_extension("rustamp.bak");
-            if !bak.exists() {
-                std::fs::write(&bak, &old).map_err(|e| format!("backup to {}: {e} (need Administrator?)", bak.display()))?;
-                println!("backup: {}", bak.display());
-            }
             let new = replace_block(&old, if m == "--apply" { Some(&block) } else { None });
-            std::fs::write(&p, new).map_err(|e| format!("{}: {e} — open an Administrator terminal and retry", p.display()))?;
-            println!("hosts file updated ({} site(s)). Only the RUSTAMP block was touched.", if m == "--apply" { domains.len() } else { 0 });
+            if new == old {
+                println!("hosts file already up to date ({} site(s)).", domains.len());
+            } else {
+                let bak = p.with_extension("rustamp.bak");
+                if !bak.exists() {
+                    // A missing backup must not stop the update (a granted user may edit the file but not the folder).
+                    match std::fs::write(&bak, &old) {
+                        Ok(()) => println!("backup: {}", bak.display()),
+                        Err(e) => println!("note: no backup written ({e})"),
+                    }
+                }
+                std::fs::write(&p, new).map_err(|e| format!("{}: {e} — open an Administrator terminal and retry", p.display()))?;
+                println!("hosts file updated ({} site(s)). Only the RUSTAMP block was touched.", if m == "--apply" { domains.len() } else { 0 });
+            }
+            if let Some(u) = flag_value(args, "--grant") {
+                hosts_access(&p, &u, true)?;
+                println!("granted write access to {u}: later site changes update the hosts file without a prompt (undo: rustamp hosts --revoke {u})");
+            }
             Ok(())
         }
         Some(x) => Err(format!("unknown option {x}")),

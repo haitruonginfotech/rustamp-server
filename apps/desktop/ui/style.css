@@ -85,7 +85,7 @@
   --c-neutral-soft: color-mix(in srgb, var(--c-neutral) 14%, transparent); --c-neutral-line: color-mix(in srgb, var(--c-neutral) 36%, transparent);
   /* technology identity */
   --t-web: var(--c-info);      --t-php: var(--c-runtime);   --t-db: var(--c-db);        --t-node: var(--c-ok);
-  --t-python: var(--c-warn);   --t-wordpress: var(--c-info); --t-laravel: var(--c-bad); --t-opencart: var(--c-db);
+  --t-python: var(--c-warn);   --t-wordpress: var(--c-info); --t-laravel: var(--c-bad); --t-opencart: var(--c-db); --t-codeigniter: #ee4623;
   --t-ports: var(--c-info);    --t-ssl: var(--c-sec);       --t-updates: var(--c-warn);  --t-neutral: var(--c-neutral);
 }
 
@@ -541,7 +541,7 @@ textarea.ini:focus { border-color: var(--c-accent-line); }
 .sitecard__icon { position: relative; flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; border: 1px solid var(--c-border); background: var(--c-bg); color: var(--c-text-2); }
 .sitecard__icon--wordpress { --tc: var(--t-wordpress); } .sitecard__icon--laravel { --tc: var(--t-laravel); }
 .sitecard__icon--nodejs, .sitecard__icon--app { --tc: var(--t-node); } .sitecard__icon--python { --tc: var(--t-python); }
-.sitecard__icon--php { --tc: var(--t-php); } .sitecard__icon--opencart { --tc: var(--t-opencart); }
+.sitecard__icon--php { --tc: var(--t-php); } .sitecard__icon--opencart { --tc: var(--t-opencart); } .sitecard__icon--codeigniter { --tc: var(--t-codeigniter); }
 .sitecard__icon--proxy, .sitecard__icon--static { --tc: var(--t-web); }
 .sitecard__icon[class*="--"] { color: var(--tc); background: color-mix(in srgb, var(--tc) 13%, var(--c-surface)); border-color: color-mix(in srgb, var(--tc) 34%, transparent); }
 .sitecard__icon .nav__dot { position: absolute; right: -4px; bottom: -4px; width: 10px; height: 10px; margin: 0; border: 2px solid var(--c-surface); box-sizing: content-box; }
@@ -608,7 +608,7 @@ textarea.ini:focus { border-color: var(--c-accent-line); }
 .nav--t-web { --tc: var(--t-web); } .nav--t-php { --tc: var(--t-php); } .nav--t-db { --tc: var(--t-db); }
 .nav--t-node { --tc: var(--t-node); } .nav--t-python { --tc: var(--t-python); } .nav--t-ports { --tc: var(--t-ports); }
 .nav--t-ssl { --tc: var(--t-ssl); } .nav--t-updates { --tc: var(--t-updates); } .nav--t-neutral { --tc: var(--t-neutral); }
-.nav--t-wordpress { --tc: var(--t-wordpress); } .nav--t-laravel { --tc: var(--t-laravel); } .nav--t-opencart { --tc: var(--t-opencart); }
+.nav--t-wordpress { --tc: var(--t-wordpress); } .nav--t-laravel { --tc: var(--t-laravel); } .nav--t-opencart { --tc: var(--t-opencart); } .nav--t-codeigniter { --tc: var(--t-codeigniter); }
 
 /* badges: tinted, bordered, always carry a text label */
 .badge {
@@ -621,7 +621,7 @@ textarea.ini:focus { border-color: var(--c-accent-line); }
 .badge--ok { --bc: var(--c-ok); } .badge--info { --bc: var(--c-info); } .badge--warn { --bc: var(--c-warn); } .badge--bad { --bc: var(--c-bad); }
 .badge--runtime, .badge--php { --bc: var(--t-php); } .badge--db { --bc: var(--t-db); } .badge--sec { --bc: var(--t-ssl); }
 .badge--web { --bc: var(--t-web); } .badge--node { --bc: var(--t-node); } .badge--python { --bc: var(--t-python); }
-.badge--wordpress { --bc: var(--t-wordpress); } .badge--laravel { --bc: var(--t-laravel); } .badge--opencart { --bc: var(--t-opencart); }
+.badge--wordpress { --bc: var(--t-wordpress); } .badge--laravel { --bc: var(--t-laravel); } .badge--opencart { --bc: var(--t-opencart); } .badge--codeigniter { --bc: var(--t-codeigniter); }
 .badge--neutral { --bc: var(--c-neutral); }
 .badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sitecard__meta { display: inline-flex; align-items: center; }
@@ -1158,3 +1158,9 @@ textarea.ini:focus { border-color: var(--c-accent-line); }
 .ml__chint { padding: var(--s3); border-radius: var(--r-sm); background: var(--c-warn-soft); border: 1px solid var(--c-warn-line); font-size: 13px; line-height: 1.5; }
 .ml__cmeta { font-size: 12px; }
 .ml__cmeta .link { background: none; border: 0; padding: 0; color: var(--c-accent-text); cursor: pointer; text-decoration: underline; }
+
+/* Removing a site is rare and destructive: a quiet text link at the very bottom, away from the everyday buttons. */
+.sfoot { margin-top: 40px; padding-top: 14px; border-top: 1px dashed var(--c-border); display: flex; justify-content: flex-start; }
+.linkdanger { background: none; border: 0; padding: 4px 0; font-size: 12px; color: var(--c-text-3, var(--c-text-2)); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: transparent; }
+.linkdanger:hover { color: var(--c-bad); text-decoration-color: currentColor; }
+.linkdanger:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }

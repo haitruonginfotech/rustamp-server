@@ -141,6 +141,20 @@ async fn pick_folder() -> Result<Option<String>, String> {
     Err("The folder picker is only available on Windows. Type the path instead.".into())
 }
 
+/// Native file picker for a .sql dump (same in-process dialog as the folder picker). null = cancelled.
+#[cfg(windows)]
+#[tauri::command]
+async fn pick_sql(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new().set_parent(&window).set_title("Choose a .sql file").add_filter("SQL dump", &["sql"]).pick_file().await;
+    Ok(picked.map(|f| f.path().to_string_lossy().to_string()))
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+async fn pick_sql() -> Result<Option<String>, String> {
+    Err("The file picker is only available on Windows. Type the path instead.".into())
+}
+
 /// Show a folder in the file manager. Only existing directories are accepted.
 #[tauri::command]
 async fn open_folder(path: String) -> Result<(), String> {
@@ -268,50 +282,85 @@ async fn ensure_trust() -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Run `rustamp hosts --apply` elevated. Windows shows a UAC prompt; nothing happens unless the user approves it.
+/// Domains of every site, read without elevation (`rustamp hosts` prints the managed block). Passed on explicitly so an
+/// elevated run never depends on which Windows profile (and therefore which data folder) it starts in.
+fn site_domains(cli: &std::path::Path) -> Vec<String> {
+    let mut c = Command::new(cli);
+    c.arg("hosts");
+    hide(&mut c);
+    let out = c.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let mut v: Vec<String> = out.lines().filter_map(|l| l.strip_prefix("127.0.0.1 ")).map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect();
+    v.dedup();
+    v
+}
+
+fn hosts_ok(cli: &std::path::Path, domains: &str) -> bool {
+    let mut chk = Command::new(cli);
+    chk.args(["hosts", "--check", "--domains", domains]);
+    hide(&mut chk);
+    chk.status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Update the hosts file. First without elevation (works once the user has been granted write access to that one file);
+/// otherwise one UAC prompt that writes the file AND grants that access, so every later site is added silently.
 #[tauri::command]
 async fn apply_hosts(only_if_needed: Option<bool>) -> Result<String, String> {
     let cli = find_bin("rustamp").ok_or("rustamp(.exe) not found next to the app or in target/")?;
     if !cfg!(windows) {
         return Err("run `sudo rustamp hosts --apply` in a terminal".into());
     }
-    if only_if_needed.unwrap_or(false) {
-        // Reading the hosts file needs no elevation: skip the UAC prompt when every site is already listed.
-        let mut chk = Command::new(&cli);
-        chk.args(["hosts", "--check"]);
-        hide(&mut chk);
-        if chk.status().map(|s| s.success()).unwrap_or(false) {
+    let cli2 = cli.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let cli = cli2;
+        let domains = site_domains(&cli).join(",");
+        if hosts_ok(&cli, &domains) {
             return Ok("hosts file already up to date".into());
         }
-    }
-    // Elevated run: its output goes to a log file we read back, because Start-Process alone reports success even when
-    // the elevated program failed (and the person never sees that console).
-    let log = std::env::temp_dir().join("rustamp-hosts.log");
-    let _ = std::fs::remove_file(&log);
-    let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
-    let inner = format!("& '{}' hosts --apply *> '{}'; exit $LASTEXITCODE", q(&cli), q(&log));
-    let script = format!(
-        "$p = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-EncodedCommand','{}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode",
-        ps_encoded(&inner)
-    );
-    let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-Command", &script]);
-    hide(&mut c);
-    let st = c.status().map_err(|e| e.to_string())?;
-    let out = std::fs::read_to_string(&log).unwrap_or_default();
-    let out = out.trim();
-    if !st.success() {
-        return Err(if out.is_empty() { "cancelled or failed (UAC declined?)".into() } else { format!("failed: {out}") });
-    }
-    // Trust but verify: read the file again (no elevation needed) and make sure every site is really listed now.
-    let mut chk = Command::new(&cli);
-    chk.args(["hosts", "--check"]);
-    hide(&mut chk);
-    if chk.status().map(|s| s.success()).unwrap_or(false) {
-        Ok("hosts file updated (RUSTAMP block only)".into())
-    } else {
-        Err(format!("the elevated step ran but the hosts file still does not list every site{}", if out.is_empty() { String::new() } else { format!(": {out}") }))
-    }
+        let _ = only_if_needed;
+        // 1) Silent attempt: succeeds when this user may already write the hosts file.
+        let mut quiet = Command::new(&cli);
+        quiet.args(["hosts", "--apply", "--domains", &domains]);
+        hide(&mut quiet);
+        if quiet.output().map(|o| o.status.success()).unwrap_or(false) && hosts_ok(&cli, &domains) {
+            return Ok("hosts file updated".into());
+        }
+        // 2) Elevated run. Its output goes to a log in ProgramData (the same place for every Windows account, unlike %TEMP%,
+        //    which differs when UAC asks for another administrator's credentials).
+        let dir = std::path::PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("RUSTAMP");
+        let _ = std::fs::create_dir_all(&dir);
+        let log = dir.join("hosts.log");
+        let _ = std::fs::remove_file(&log);
+        let me = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+        let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+        let inner = format!(
+            "& '{}' hosts --apply --domains '{}' --grant '{}' *> '{}'; exit $LASTEXITCODE",
+            q(&cli),
+            domains.replace('\'', "''"),
+            me.replace('\'', "''"),
+            q(&log)
+        );
+        let script = format!(
+            "$p = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-EncodedCommand','{}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode",
+            ps_encoded(&inner)
+        );
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-Command", &script]);
+        hide(&mut c);
+        let st = c.status().map_err(|e| e.to_string())?;
+        let out = std::fs::read_to_string(&log).unwrap_or_default();
+        let out = out.trim().to_string();
+        if !st.success() {
+            return Err(if out.is_empty() { "cancelled or failed (UAC declined?)".into() } else { format!("failed: {out}") });
+        }
+        // Trust but verify: read the file again (no elevation needed) and make sure every site is really listed now.
+        if hosts_ok(&cli, &domains) {
+            Ok("hosts file updated (RUSTAMP block only); later changes need no prompt".into())
+        } else {
+            Err(format!("the elevated step ran but the hosts file still does not list every site{}", if out.is_empty() { String::new() } else { format!(": {out}") }))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// UTF-16LE + base64, the form `powershell -EncodedCommand` expects (avoids every quoting problem).
@@ -387,7 +436,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![ensure_daemon, stop_daemon, app_version, status, doctor, ports, php_runtimes, api_call, pick_folder, open_folder, add_site, remove_site, open_site, trust_ca, ensure_trust, apply_hosts])
+        .invoke_handler(tauri::generate_handler![ensure_daemon, stop_daemon, app_version, status, doctor, ports, php_runtimes, api_call, pick_folder, pick_sql, open_folder, add_site, remove_site, open_site, trust_ca, ensure_trust, apply_hosts])
         .build(tauri::generate_context!())
         .expect("error while building RUSTAMP desktop")
         .run(|_app, event| {

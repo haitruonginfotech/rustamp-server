@@ -116,6 +116,20 @@ impl Daemon {
         Ok(())
     }
 
+    /// Start every PHP worker again (php.ini is only read when a worker starts). `web` also restarts nginx/Apache.
+    pub async fn restart_php(&self, web: bool) {
+        {
+            let mut g = self.inner.lock().await;
+            g.php.clear(); // dropping the workers stops them
+            if web {
+                g.web.clear();
+            }
+        }
+        // Give the old processes a moment to let go of their ports before the same ports are used again.
+        tokio::time::sleep(std::time::Duration::from_millis(if web { 1200 } else { 400 })).await;
+        self.reconcile().await;
+    }
+
     /// Make the running state match the config: spawn/stop PHP workers, swap the routing table atomically.
     pub async fn reconcile(&self) {
         let mut g = self.inner.lock().await;

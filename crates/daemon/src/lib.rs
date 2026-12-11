@@ -12,6 +12,7 @@ pub mod cron;
 pub mod mailman;
 pub mod smtpprobe;
 pub mod apps;
+pub mod dbimport;
 pub mod dbman;
 pub mod dbtools;
 pub mod doctor;

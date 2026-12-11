@@ -476,6 +476,10 @@ const ACTIONS = {
     const r = await withProgress({ title: t("Updating the hosts file"), subtitle: t("Windows may ask you to confirm."), steps: [{ id: "h", label: t("Write the site names to the hosts file") }] }, async (p) => { p.start("h"); const m = await invoke("apply_hosts"); p.done("h"); return m; });
     if (r.ok) { setMsg("msg-hosts", r.value, true); toast(r.value); } else setMsg("msg-hosts", r.error, false);
   },
+  "restart-all": async () => {
+    const r = await withProgress({ title: t("Restarting everything"), subtitle: t("PHP, the web servers and the database server start again. Running sites come back in a few seconds."), steps: [{ id: "r", label: t("Restart PHP, web servers and database") }] }, async (p) => { p.start("r"); const v = await api("POST", "/api/services/restart"); p.done("r"); return v; });
+    if (r.ok) { toast(r.value?.database === "failed" ? t("Restarted, but the database server did not start: see Logs") : t("Everything restarted"), r.value?.database === "failed" ? "warn" : "ok"); await refresh(true); }
+  },
   "check-update": () => checkUpdate(false),
   "install-update": () => installUpdate(),
   lang: (a) => { setLang(a); $("topbar").innerHTML = ""; render(true); },

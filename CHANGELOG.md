@@ -7,6 +7,26 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-11
+
+### Added
+
+- **Import a `.sql` file inside the app** (Databases page, "Import .sql" or the Import button on a row): pick the file, pick or create the database, and the database program reads it directly. No upload size limit, no PHP time limit; a live progress bar (percent, MB read, speed, time left) and the result are shown and written to the Logs.
+- **Restart everything** button in the header: PHP, nginx/Apache and the database server start again in one click.
+- **Hosts file:** the first time Windows asks for approval, RUSTAMP also lets your user edit that one file (`rustamp hosts --grant`, undo with `--revoke`), so every later site is added without a prompt. `rustamp hosts --apply --domains a.local,b.local` takes the site list explicitly.
+
+### Changed
+
+- WordPress and Laravel sites now show their official logos, and CodeIgniter 3 and 4 projects are recognised and get the CodeIgniter logo.
+- **Remove site** is no longer a red button at the top right of a site; it is a quiet "Remove this site…" link at the very bottom of the site page, so it is hard to click by mistake. The confirmation dialog is unchanged.
+- Saving `php.ini` (or toggling an extension or a quick setting) now restarts the PHP workers, so the new limits apply at once instead of after a manual restart.
+- The daemon API level is now 12, so an older daemon is restarted by the new app.
+
+### Fixed
+
+- A new site could be created without its hosts entry when the approval ran under a different Windows account: the elevated step now gets the site list directly and logs to `C:\\ProgramData\\RUSTAMP\\hosts.log`.
+- The PHP limits saved in `php.ini` (upload size, execution time) now apply at once; before, phpMyAdmin kept showing the old values until PHP was restarted by hand.
+
 ## [0.3.3] - 2026-12-11
 
 ### Added
@@ -31,7 +51,6 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Every page now uses the full width of the window, with 36 px of padding.
 - Text fields, dropdowns and text areas on the Mail page share one design.
 - Liquid-glass header and toasts at the top of the window.
-- The daemon API level is now 11, so an older daemon is restarted by the new app.
 
 ### Fixed
 
@@ -56,7 +75,8 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - First milestone: the daemon, the unified gateway, the CLI and the desktop app, with the installer pipeline.
 
-[Unreleased]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.0.2...v0.3.3
 [0.0.2]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/haitruonginfotech/rustamp-server/releases/tag/v0.0.1

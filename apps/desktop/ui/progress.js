@@ -60,6 +60,8 @@ export function openProgress({ title, subtitle = "", steps, onClose = () => {} }
     skip: (id) => set(id, { state: "skip" }),
     /** received / total bytes of a download (total 0 = unknown size). */
     bytes: (id, got, total) => set(id, total > 0 ? { pct: Math.min(100, Math.round((got / total) * 100)), detail: `${fmtMb(got)} / ${fmtMb(total)} MB` } : { detail: `${fmtMb(got)} MB` }),
+    /** free progress: pct (0-100, or null for none) and a line of text beside the step. */
+    progress: (id, pct, detail = "") => set(id, { pct: pct == null ? null : Math.max(0, Math.min(100, Math.round(pct))), detail }),
     finish: (html = "") => { clearInterval(timer); visible().forEach((s) => { if (s.state !== "done" && s.state !== "warn") s.state = "done"; s.pct = null; }); phase = "ok"; result = html; draw(); },
     fail: (id, message) => { clearInterval(timer); if (id) { const s = st.get(id); if (s) { s.state = "error"; s.pct = null; } } phase = "bad"; error = String(message || ""); draw(); },
     close: () => { dismiss(); },

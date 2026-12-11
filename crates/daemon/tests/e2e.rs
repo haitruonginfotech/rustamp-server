@@ -417,6 +417,44 @@ async fn database_server_start_create_stop() {
     assert_eq!(v["rows"][0][0], "3", "{v}");
     assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(imp("nope_db", &dump)), None).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(imp("shop_1", &root.join("missing.sql"))), None).await.0, StatusCode::BAD_REQUEST);
+    // the in-app import: background job, polled; creates the database when asked; bad requests are refused
+    let dump2 = root.join("app dump.sql");
+    std::fs::write(&dump2, "CREATE TABLE imp2 (a INT);\nINSERT INTO imp2 VALUES (7),(8);\n").unwrap();
+    assert_eq!(api(18102, t, Method::POST, "/api/db/import", Some(json!({"database": "bad`name", "file": &dump2})), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api(18102, t, Method::POST, "/api/db/import", Some(json!({"database": "shop_1", "file": root.join("missing.sql")})), None).await.0, StatusCode::BAD_REQUEST);
+    let (s, v) = api(18102, t, Method::POST, "/api/db/import", Some(json!({"database": "app_made", "file": &dump2})), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let mut last = json!(null);
+    for _ in 0..60 {
+        let (_, st) = api(18102, t, Method::GET, "/api/db/import", None, None).await;
+        if st["state"] != "running" {
+            last = st;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert_eq!(last["state"], "error", "no database yet and create=false: {last}");
+    assert!(last["error"].as_str().unwrap().contains("app_made"), "{last}");
+    assert_eq!(api(18102, t, Method::DELETE, "/api/db/import", None, None).await.0, StatusCode::OK);
+    let (s, _) = api(18102, t, Method::POST, "/api/db/import", Some(json!({"database": "app_made", "file": &dump2, "create": true})), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    for _ in 0..60 {
+        let (_, st) = api(18102, t, Method::GET, "/api/db/import", None, None).await;
+        if st["state"] != "running" {
+            last = st;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert_eq!(last["state"], "done", "{last}");
+    assert!(last["bytes"].as_u64().unwrap() > 0 && last["sent"] == last["bytes"], "progress counts every byte of the file: {last}");
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("app_made", "SELECT COUNT(*) FROM imp2")), None).await;
+    assert_eq!(v["rows"][0][0], "2", "{v}");
+    // "restart everything" brings the database server back with its data
+    let (s, v) = api(18102, t, Method::POST, "/api/services/restart", Some(json!({})), None).await;
+    assert!(s == StatusCode::OK && v["database"] == "restarted", "{v}");
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("app_made", "SELECT COUNT(*) FROM imp2")), None).await;
+    assert_eq!(v["rows"][0][0], "2", "{v}");
     // a remote database: here the same server reached over TCP, like a hosting account. Read-only until that connection allows changes.
     let conn = |write: bool| json!({ "name": "Hosting", "host": "127.0.0.1", "port": 18307, "user": "root", "password": "", "write": write });
     for bad in [json!({"name": "local", "host": "h", "user": "u"}), json!({"name": "a b", "host": "h", "user": "u"}), json!({"name": "x", "host": "h; rm", "user": "u"}), json!({"name": "x", "host": "h", "user": "u", "port": 0})] {
@@ -504,7 +542,12 @@ async fn database_server_start_create_stop() {
     let (_, v) = api(18102, t, Method::GET, &bk, None, None).await;
     assert!(v["mirror_enabled"] == true && v["mirror"] == mir.to_string_lossy().as_ref(), "{v}");
     let (s, v) = api(18102, t, Method::POST, &format!("{bk}/sync"), None, None).await;
-    assert!(s == StatusCode::OK && v["copied"] == 1, "{v}"); // only the first backup was missing
+    // Missing from the mirror: cut.sql, plus the first backup unless the new one got the same second-stamped name and replaced it.
+    assert!(s == StatusCode::OK && (1..=2).contains(&v["copied"].as_u64().unwrap()), "{v}");
+    for f in std::fs::read_dir(proj.join("backup").join("sql")).unwrap().flatten() {
+        let n = f.file_name().to_string_lossy().to_string();
+        assert!(n.contains("-before-restore") || site_dir.join(&n).is_file(), "{n} was not mirrored");
+    }
     assert_eq!(api(18102, t, Method::POST, &format!("{bk}/settings"), Some(json!({"mirror": "", "enabled": true})), None).await.0, StatusCode::OK);
     assert_eq!(api(18102, t, Method::DELETE, &format!("{bk}/{name}"), None, None).await.0, StatusCode::OK);
     assert_eq!(api(18102, t, Method::DELETE, &format!("{bk}/{name}"), None, None).await.0, StatusCode::NOT_FOUND);
