@@ -27,6 +27,10 @@ pub struct Daemon {
     pub stack_releases: Mutex<std::collections::HashMap<&'static str, (Instant, Vec<crate::stack::Release>)>>,
     /// The database server RUSTAMP started (if any).
     pub db: Mutex<Option<crate::dbman::Running>>,
+    /// The Mailpit process (mail catcher), when Mail is on.
+    pub mail: Mutex<Option<tokio::process::Child>>,
+    /// The two RUSTAMP mail doors in front of Mailpit (see `mailman`).
+    pub mail_doors: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Handles of the HTTP and HTTPS listeners, so the ports can be changed while running.
     pub gateway: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
     ca: Arc<LocalCa>,
@@ -64,6 +68,8 @@ impl Daemon {
             releases: Mutex::new(None),
             stack_releases: Mutex::new(Default::default()),
             db: Mutex::new(None),
+            mail: Mutex::new(None),
+            mail_doors: std::sync::Mutex::new(Vec::new()),
             gateway: std::sync::Mutex::new(Vec::new()),
             ca,
             router,
@@ -119,10 +125,20 @@ impl Daemon {
         let mut keep: HashMap<String, (Site, PhpWorkers)> = HashMap::new();
         let mut web_sites: HashMap<&'static str, Vec<crate::webserver::WebSite>> = HashMap::new();
         let mut keep_apps: HashMap<String, (Site, crate::apps::AppProc)> = HashMap::new();
+        let stopped_root = self.dir.join("stopped");
+        if cfg.sites.iter().any(|s| s.stopped) {
+            let _ = std::fs::create_dir_all(&stopped_root);
+            let _ = std::fs::write(stopped_root.join("index.html"), include_str!("stopped.html"));
+        }
         for site in &cfg.sites {
+            if site.stopped && !matches!(site.kind, SiteKind::Proxy { .. }) {
+                // Off: workers / app / web-server entry are not kept, so they stop. Visitors get a short "site is off" page.
+                table.insert(site.domain.clone(), Backend::Static { root: stopped_root.clone() });
+                continue;
+            }
             match &site.kind {
                 SiteKind::Static { root } => {
-                    match self.web_site(&mut g.web_ports, &cfg, site, root, vec![], None) {
+                    match self.web_site(&mut g.web_ports, &cfg, site, root, vec![], None, &[]) {
                         Ok(Some((kind, ws))) => {
                             table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], ws.port)) });
                             web_sites.entry(kind).or_default().push(ws);
@@ -141,16 +157,23 @@ impl Daemon {
                 SiteKind::App { root, runtime_dir, cmd, port, .. } => {
                     let proc = match g.apps.remove(&site.domain) {
                         Some((old, p)) if old == *site => p,
-                        _ => crate::apps::spawn(root.clone(), runtime_dir.clone(), cmd.clone(), *port, cfg.logs_dir().join(format!("{}.log", site.domain))),
+                        _ => {
+                            rustamp_core::logs::info("app", &site.domain, &format!("starting `{cmd}` on port {port}"));
+                            crate::apps::spawn(root.clone(), runtime_dir.clone(), cmd.clone(), *port, cfg.logs_dir().join(format!("{}.log", site.domain)))
+                        }
                     };
                     table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], *port)) });
                     keep_apps.insert(site.domain.clone(), (site.clone(), proc));
                 }
                 SiteKind::Php { root, php_dir } => {
+                    let mail = crate::mailman::php_args(&self.dir, &cfg, site.mail.as_deref());
                     let workers = match g.php.remove(&site.domain) {
-                        Some((old, w)) if old == *site => Some(w),
-                        _ => match php::spawn_workers(php_dir, php_worker_count()).await {
-                            Ok(w) => Some(w),
+                        Some((old, w)) if old == *site && w.extra == mail => Some(w),
+                        _ => match php::spawn_workers(php_dir, php_worker_count(), &mail).await {
+                            Ok(w) => {
+                                rustamp_core::logs::info("php", &site.domain, &format!("started {} PHP workers ({})", php_worker_count(), php_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                                Some(w)
+                            }
                             Err(e) => {
                                 errors.insert(site.domain.clone(), e);
                                 None
@@ -158,7 +181,7 @@ impl Daemon {
                         },
                     };
                     if let Some(w) = workers {
-                        match self.web_site(&mut g.web_ports, &cfg, site, root, w.pool.addrs().to_vec(), Some(php_dir)) {
+                        match self.web_site(&mut g.web_ports, &cfg, site, root, w.pool.addrs().to_vec(), Some(php_dir), &mail) {
                             Ok(Some((kind, ws))) => {
                                 table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], ws.port)) });
                                 web_sites.entry(kind).or_default().push(ws);
@@ -183,11 +206,11 @@ impl Daemon {
         if !found.is_empty() {
             if let Some(php_dir) = crate::phpman::preferred(&crate::phpman::installed(&cfg.bin_dir("php"), cfg.default_php.as_deref())).map(|i| i.dir.clone()) {
                 let key = "\u{0}tools".to_string();
-                let site = Site { domain: key.clone(), kind: SiteKind::Php { root: cfg.root().join("apps"), php_dir: php_dir.clone() }, server: None };
+                let site = Site { domain: key.clone(), kind: SiteKind::Php { root: cfg.root().join("apps"), php_dir: php_dir.clone() }, server: None, stopped: false, mail: None };
                 let _ = crate::phpman::ensure_ini(&php_dir);
                 let workers = match g.php.remove(&key) {
                     Some((old, w)) if old == site => Some(w),
-                    _ => php::spawn_workers(&php_dir, 2).await.ok(),
+                    _ => php::spawn_workers(&php_dir, 2, &[]).await.ok(),
                 };
                 if let Some(w) = workers {
                     for t in &found {
@@ -220,13 +243,20 @@ impl Daemon {
             g.web.remove(kind); // stops the old one first so the ports are free
             match crate::webserver::spawn(kind, item.exe.clone(), base, prefix, conf) {
                 Ok(p) => {
+                    rustamp_core::logs::info("webserver", "", &format!("{kind} started for {} site(s)", list.len()));
                     g.web.insert(kind, p);
                 }
                 Err(e) => {
+                    rustamp_core::logs::error("webserver", "", &format!("cannot start {kind}: {e}"));
                     for w in &list {
                         errors.insert(w.domain.clone(), format!("cannot start {kind}: {e}"));
                     }
                 }
+            }
+        }
+        for (domain, e) in &errors {
+            if g.errors.get(domain) != Some(e) {
+                rustamp_core::logs::error("system", domain, e);
             }
         }
         g.errors = errors;
@@ -235,7 +265,7 @@ impl Daemon {
     }
 
     /// If the site asks for Nginx/Apache and that server is installed, give it a private port; Ok(None) = the gateway serves it.
-    fn web_site(&self, ports: &mut HashMap<String, u16>, cfg: &Config, site: &Site, root: &Path, php: Vec<SocketAddr>, php_dir: Option<&Path>) -> Result<Option<(&'static str, crate::webserver::WebSite)>, String> {
+    fn web_site(&self, ports: &mut HashMap<String, u16>, cfg: &Config, site: &Site, root: &Path, php: Vec<SocketAddr>, php_dir: Option<&Path>, mail: &[String]) -> Result<Option<(&'static str, crate::webserver::WebSite)>, String> {
         let kind: &'static str = match site.server.as_deref() {
             Some("nginx") => "nginx",
             Some("apache") => "apache",
@@ -246,7 +276,19 @@ impl Daemon {
             return Err(format!("{kind} is not installed: add it on the Server page, or switch this site back to the gateway"));
         }
         let port = *ports.entry(site.domain.clone()).or_insert_with(|| php::free_ports(1)[0]);
-        Ok(Some((kind, crate::webserver::WebSite { domain: site.domain.clone(), root: root.to_path_buf(), php, php_cgi: php_dir.map(|d| d.join(php::php_cgi_name())), port })))
+        // Apache runs PHP as plain CGI, so the site's mail settings reach it as an extra php.ini folder instead of -d options.
+        let scan_dir = if kind == "apache" && !mail.is_empty() {
+            let dir = cfg.root().join("conf").join("apache").join("mail").join(&site.domain);
+            let text: String = mail.iter().map(|m| format!("{m}\n")).collect();
+            let _ = std::fs::create_dir_all(&dir);
+            if std::fs::read_to_string(dir.join("rustamp-mail.ini")).ok().as_deref() != Some(text.as_str()) {
+                let _ = std::fs::write(dir.join("rustamp-mail.ini"), text);
+            }
+            Some(dir)
+        } else {
+            None
+        };
+        Ok(Some((kind, crate::webserver::WebSite { domain: site.domain.clone(), root: root.to_path_buf(), php, php_cgi: php_dir.map(|d| d.join(php::php_cgi_name())), port, scan_dir })))
     }
 
     /// Pushes the saved database account into everything RUSTAMP generated: the tools in apps and the wp-config.php

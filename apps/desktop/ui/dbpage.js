@@ -1,6 +1,7 @@
 import { esc, icon, StatusPill, Button, PageSection, DataTable, showModal, closeModal, confirmDialog, toast, pending } from "./components.js";
 import { t } from "./i18n.js";
 import { ctx, api, invoke } from "./ctx.js";
+import { withProgress } from "./busy.js";
 
 // RUSTAMP's own database server (MySQL or MariaDB on port 3306) and one-click WordPress install.
 
@@ -181,12 +182,14 @@ function dbForm(name) {
 export const DB_ACTIONS = {
   "db-start": async () => {
     pending.add("db-start"); ctx.rerender();
-    try { await api("POST", "/api/db/start"); toast(t("Database server started")); } catch (e) { toast(String(e), "bad"); }
+    const r = await withProgress({ title: t("Starting the database server"), steps: [{ id: "s", label: t("Start the database server") }] }, async (p) => { p.start("s"); await api("POST", "/api/db/start"); p.done("s"); });
+    if (r.ok) toast(t("Database server started"));
     pending.delete("db-start"); await loadDb();
   },
   "db-stop": async () => {
     pending.add("db-stop"); ctx.rerender();
-    try { await api("POST", "/api/db/stop"); toast(t("Database server stopped")); } catch (e) { toast(String(e), "bad"); }
+    const r = await withProgress({ title: t("Stopping the database server"), steps: [{ id: "s", label: t("Stop the database server") }] }, async (p) => { p.start("s"); await api("POST", "/api/db/stop"); p.done("s"); });
+    if (r.ok) toast(t("Database server stopped"));
     pending.delete("db-stop"); await loadDb();
   },
   "db-engine": async () => {
@@ -196,12 +199,13 @@ export const DB_ACTIONS = {
     if (!(await confirmDialog({ title: t("Switch the database engine?"), text: t("Each engine keeps its own data folder, so databases made with the current one will not show up in the new one (they are not deleted: switch back to see them again). The server restarts."), confirmLabel: t("Switch") }))) return;
     const was = i.running;
     pending.add("db-start"); ctx.rerender();
-    try {
-      if (was) await api("POST", "/api/db/stop");
-      await api("POST", "/api/db/engine", { engine: key });
-      await api("POST", "/api/db/start");
-      toast(t("Database server started"));
-    } catch (e) { toast(String(e), "bad"); }
+    const steps = [...(was ? [{ id: "stop", label: t("Stop the database server") }] : []), { id: "eng", label: t("Switch the engine") }, { id: "start", label: t("Start the database server") }];
+    const r = await withProgress({ title: t("Switching the database engine"), steps }, async (p) => {
+      if (was) { p.start("stop"); await api("POST", "/api/db/stop"); p.done("stop"); }
+      p.start("eng"); await api("POST", "/api/db/engine", { engine: key }); p.done("eng");
+      p.start("start"); await api("POST", "/api/db/start"); p.done("start");
+    });
+    if (r.ok) toast(t("Database server started"));
     pending.delete("db-start"); await loadDb();
   },
   "db-add": () => dbForm(""),
@@ -218,7 +222,8 @@ export const DB_ACTIONS = {
   },
   "db-drop": async (name) => {
     if (!(await confirmDialog({ title: t("Drop {n}?", { n: name }), text: t("This deletes the database and every table in it. It cannot be undone."), confirmLabel: t("Drop database"), danger: true }))) return;
-    try { await api("POST", "/api/db/databases/drop", { name }); toast(t("Database dropped")); } catch (e) { toast(String(e), "bad"); }
+    const r = await withProgress({ title: t("Dropping {n}", { n: name }), steps: [{ id: "d", label: t("Delete the database and its tables") }] }, async (p) => { p.start("d"); await api("POST", "/api/db/databases/drop", { name }); p.done("d"); });
+    if (r.ok) toast(t("Database dropped"));
     await loadDb();
   },
   "tool-install": async (kind) => {
@@ -235,8 +240,11 @@ export const DB_ACTIONS = {
   "tool-restore": async (arg) => {
     const [name, version] = arg.split("|");
     if (!(await confirmDialog({ title: t("Go back to {n} {v}?", { n: KIND[name], v: version }), text: t("The version you have now is kept, so you can come back to it."), confirmLabel: t("Restore") }))) return;
-    try { await api("POST", "/api/tools/rollback", { name, version }); toast(t("Restored {n} {v}", { n: KIND[name], v: version })); delete CHK[name]; closeModal(); } catch (e) { toast(String(e), "bad"); return; }
-    await loadPma(); ctx.refresh(true);
+    const r = await withProgress({ title: t("Restoring {n} {v}", { n: KIND[name], v: version }), steps: [{ id: "r", label: t("Switch back to this version") }, { id: "l", label: t("Reload") }] }, async (p) => {
+      p.start("r"); await api("POST", "/api/tools/rollback", { name, version }); p.done("r");
+      p.start("l"); delete CHK[name]; closeModal(); await loadPma(); ctx.refresh(true); p.done("l");
+    });
+    if (r.ok) toast(t("Restored {n} {v}", { n: KIND[name], v: version }));
   },
   "db-account": () => openAccount(),
   "db-account-submit": () => submitAccount(),
@@ -421,7 +429,7 @@ export function trackWordpress(r, keep) {
       clearInterval(WP.timer);
       box.innerHTML = `<div class="note note--row">${icon("check", 14)}<span>${esc(t("WordPress is installed."))}</span></div>
         <div class="kvlist"><div class="kvrow"><span>${esc(t("Admin user"))}</span><b>${esc(keep.user)}</b></div><div class="kvrow"><span>${esc(t("Admin password"))}</span><b>${esc(keep.pass)}</b></div><div class="kvrow"><span>${esc(t("Database"))}</span><b>${esc(r.database)}</b></div></div>
-        <p>${Button({ label: t("Open wp-admin"), variant: "primary", action: "wp-admin", arg: r.admin_url, iconName: "external" })}</p>`;
+        <p>${Button({ label: t("Open wp-admin"), variant: "primary", action: "wp-login", arg: WP.domain, iconName: "external" })}</p>`;
       loadDb(); ctx.refresh(true);
     } else box.innerHTML = spin(j.state);
   };

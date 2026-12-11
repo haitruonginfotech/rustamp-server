@@ -147,6 +147,181 @@ async fn initialize(e: &Engine, data: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Where a client program connects. `tls`: `Some("mysql")` / `Some("mariadb")` = the kind of client, which decides the flag.
+pub struct Link {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub pass: String,
+    pub tls: Option<&'static str>,
+}
+
+fn base_command(client: &Path, l: &Link) -> Command {
+    let mut c = Command::new(client);
+    c.args(["--no-defaults", "--default-character-set=utf8mb4"]).arg(format!("-h{}", l.host)).arg(format!("-u{}", l.user)).arg(format!("-P{}", l.port));
+    match l.tls {
+        Some("mysql") => { c.arg("--ssl-mode=REQUIRED"); }
+        Some(_) => { c.arg("--ssl"); }
+        None => {}
+    }
+    c.env("MYSQL_PWD", &l.pass);
+    c
+}
+
+/// Runs SQL with the client program and returns columns and rows (at most `max_rows`; the client is stopped once there are
+/// more). `readonly` makes the server itself refuse writes for the session. Cells longer than `max_cell` characters are clipped.
+pub async fn run_table(client: &Path, link: &Link, db: Option<&str>, sql: &str, readonly: bool, max_rows: usize, max_cell: usize) -> Result<Table, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut c = base_command(client, link);
+    c.arg("--batch");
+    if let Some(db) = db.filter(|d| !d.is_empty()) {
+        valid_db_name(db)?;
+        c.arg("-D").arg(db);
+    }
+    let sql = if readonly { format!("SET SESSION TRANSACTION READ ONLY;\n{sql}") } else { sql.to_string() };
+    c.arg("-e").arg(sql).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    hide(&mut c);
+    let mut child = c.spawn().map_err(|x| x.to_string())?;
+    let mut err_pipe = child.stderr.take().ok_or("no stderr")?;
+    let err_task = tokio::spawn(async move {
+        let mut b = Vec::new();
+        let _ = (&mut err_pipe).take(64 * 1024).read_to_end(&mut b).await;
+        b
+    });
+    let mut lines = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
+    let mut t = Table { columns: vec![], rows: vec![], truncated: false };
+    let read = async {
+        let mut first = true;
+        while let Some(line) = lines.next_line().await.map_err(|x| x.to_string())? {
+            let cells: Vec<String> = line.split('\t').map(|c| clip_cell(c, max_cell)).collect();
+            if first {
+                t.columns = cells;
+                first = false;
+            } else if t.rows.len() >= max_rows {
+                t.truncated = true;
+                break;
+            } else {
+                t.rows.push(cells);
+            }
+        }
+        Ok::<(), String>(())
+    };
+    match tokio::time::timeout(Duration::from_secs(30), read).await {
+        Err(_) => {
+            let _ = child.kill().await;
+            return Err("query timed out after 30 seconds".into());
+        }
+        Ok(Err(e)) => return Err(e),
+        Ok(Ok(())) => {}
+    }
+    if t.truncated {
+        let _ = child.kill().await; // enough rows: do not let the server keep sending a huge result
+    } else if let Ok(st) = child.wait().await {
+        if !st.success() {
+            let e = err_task.await.unwrap_or_default();
+            let msg = String::from_utf8_lossy(&e).trim().to_string();
+            return Err(if msg.is_empty() { format!("the client exited with {st}") } else { msg.lines().filter(|l| !l.starts_with("WARNING")).collect::<Vec<_>>().join("\n") });
+        }
+    }
+    Ok(t)
+}
+
+/// Streams a .sql file into `db` through the client: its text never passes through anybody's context.
+pub async fn run_import(client: &Path, link: &Link, db: &str, file: &Path) -> Result<(), String> {
+    valid_db_name(db)?;
+    let f = std::fs::File::open(file).map_err(|e| format!("cannot open {}: {e}", file.display()))?;
+    let mut c = base_command(client, link);
+    c.arg("--max-allowed-packet=256M").arg("-D").arg(db).stdin(Stdio::from(f)).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    hide(&mut c);
+    let out = tokio::time::timeout(Duration::from_secs(30 * 60), c.output()).await.map_err(|_| "the import took longer than 30 minutes and was stopped".to_string())?.map_err(|x| x.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(tail(&out.stderr, &[])) }
+}
+
+/// The dump program that sits next to a client program (`mariadb-dump` / `mysqldump`).
+pub fn dump_exe(client: &Path) -> Option<PathBuf> {
+    let dir = client.parent()?;
+    let exe = |n: &str| dir.join(if cfg!(windows) { format!("{n}.exe") } else { n.to_string() });
+    ["mariadb-dump", "mysqldump"].iter().map(|n| exe(n)).find(|p| p.is_file())
+}
+
+/// Writes a consistent dump of `db` to `file` (single transaction, routines, triggers, events). The output is written to
+/// `<file>.part`, checked for the dump's closing line, and only then renamed, so a half-written file never looks like a backup.
+pub async fn run_dump(dump: &Path, link: &Link, db: &str, file: &Path) -> Result<u64, String> {
+    valid_db_name(db)?;
+    let part = file.with_extension("sql.part");
+    let mut c = Command::new(dump);
+    c.args(["--no-defaults", "--default-character-set=utf8mb4", "--single-transaction", "--quick", "--routines", "--triggers", "--events", "--max-allowed-packet=256M"])
+        .arg(format!("-h{}", link.host))
+        .arg(format!("-u{}", link.user))
+        .arg(format!("-P{}", link.port))
+        .arg(format!("--result-file={}", part.display()))
+        .arg(db)
+        .env("MYSQL_PWD", &link.pass)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    hide(&mut c);
+    let cleanup = |e: String| {
+        let _ = std::fs::remove_file(&part);
+        e
+    };
+    let out = match tokio::time::timeout(Duration::from_secs(30 * 60), c.output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(cleanup(e.to_string())),
+        Err(_) => return Err(cleanup("the backup took longer than 30 minutes and was stopped".into())),
+    };
+    if !out.status.success() {
+        return Err(cleanup(tail(&out.stderr, &[])));
+    }
+    if !dump_is_complete(&part) {
+        return Err(cleanup("the dump is incomplete (no closing line); nothing was kept".into()));
+    }
+    std::fs::rename(&part, file).map_err(|e| cleanup(format!("cannot save {}: {e}", file.display())))?;
+    std::fs::metadata(file).map(|m| m.len()).map_err(|e| e.to_string())
+}
+
+/// mysqldump and mariadb-dump end with "-- Dump completed on <date>"; its absence means the dump was cut short.
+pub fn dump_is_complete(file: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(file) else { return false };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 || f.seek(SeekFrom::Start(len.saturating_sub(512))).is_err() {
+        return false;
+    }
+    let mut b = Vec::new();
+    let _ = f.read_to_end(&mut b);
+    String::from_utf8_lossy(&b).contains("-- Dump completed")
+}
+
+/// A client program from any installed engine, with its kind ("mysql" / "mariadb"). Used for databases that are not ours.
+pub fn any_client(cfg: &Config) -> Option<(PathBuf, &'static str)> {
+    engines(cfg).iter().find_map(|e| client_for(e).map(|c| (c, e.kind)))
+}
+
+/// Result of [`run_table`].
+pub struct Table {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    /// There were more rows than asked for.
+    pub truncated: bool,
+}
+
+fn clip_cell(c: &str, max: usize) -> String {
+    if max == 0 || c.chars().count() <= max {
+        return c.to_string();
+    }
+    format!("{}…(+{} chars)", c.chars().take(max).collect::<String>(), c.chars().count() - max)
+}
+
+/// A database name that is safe to hand to the client as `-D name`.
+pub fn valid_db_name(n: &str) -> Result<(), String> {
+    if n.is_empty() || n.len() > 64 || n.chars().any(|c| c.is_control() || c == '`' || c == '/' || c == '\\') {
+        return Err("database name: 1-64 characters, no ` / \\ or control characters".into());
+    }
+    Ok(())
+}
+
 fn tail(a: &[u8], b: &[u8]) -> String {
     let s = format!("{}{}", String::from_utf8_lossy(a), String::from_utf8_lossy(b));
     let s = s.trim();
@@ -206,6 +381,7 @@ pub async fn start(cfg: &Config, e: &Engine) -> Result<Running, String> {
                     r.pass = p;
                 }
             }
+            rustamp_core::logs::info("database", "", &format!("{} is running on port {port}", e.key()));
             return Ok(r);
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -221,6 +397,7 @@ impl Running {
 
     /// Clean shutdown when the admin tool is there, kill otherwise.
     pub async fn stop(mut self) {
+        rustamp_core::logs::info("database", "", &format!("stopping {} on port {}", self.engine, self.port));
         if let Some(cl) = &self.client {
             let admin = ["mariadb-admin", "mysqladmin"].iter().find_map(|n| cl.parent().and_then(|d| exe_in(d, &[n])).or_else(|| which(&[n])));
             if let Some(a) = admin {
@@ -243,6 +420,20 @@ impl Running {
         hide(&mut c);
         let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.map_err(|_| "query timed out".to_string())?.map_err(|x| x.to_string())?;
         if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(tail(&out.stderr, &[])) }
+    }
+
+    /// Runs SQL for the MCP server on this server (see [`run_table`]).
+    pub async fn table(&self, db: Option<&str>, sql: &str, readonly: bool, max_rows: usize, max_cell: usize) -> Result<Table, String> {
+        let cl = self.client.as_ref().ok_or("no mysql/mariadb client program found")?;
+        let link = Link { host: "127.0.0.1".into(), port: self.port, user: self.user.clone(), pass: self.pass.clone(), tls: None };
+        run_table(cl, &link, db, sql, readonly, max_rows, max_cell).await
+    }
+
+    /// Loads a .sql dump into `db` of this server (see [`run_import`]).
+    pub async fn import_file(&self, db: &str, file: &Path) -> Result<(), String> {
+        let cl = self.client.as_ref().ok_or("no mysql/mariadb client program found")?;
+        let link = Link { host: "127.0.0.1".into(), port: self.port, user: self.user.clone(), pass: self.pass.clone(), tls: None };
+        run_import(cl, &link, db, file).await
     }
 
     /// Changes the account on the running server: every host entry of the current user gets the new password, then the

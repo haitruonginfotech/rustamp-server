@@ -11,6 +11,7 @@ const ICONS = {
   ports: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7zM12 17v5"/>',
   runtimes: '<rect x="5" y="5" width="14" height="14" rx="2.5"/><path d="M9 1.5V5M15 1.5V5M9 19v3.5M15 19v3.5M1.5 9H5M1.5 15H5M19 9h3.5M19 15h3.5"/>',
   databases: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  mcp: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11l7.4-3.7M8.3 13l7.4 3.7"/>',
   logs: '<path d="M6 3h8.5L19 7.5V21H6zM14 3v5h5M9.5 13h6M9.5 17h6"/>',
   updates: '<path d="M12 3v12M7 10.5l5 5 5-5M4.5 20h15"/>',
   settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
@@ -18,12 +19,19 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
   external: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  play: '<path d="M7 4.5v15l12-7.5z"/>',
+  stopsq: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   code: '<path d="m8 8-5 4 5 4M16 8l5 4-5 4M14 4.5l-4 15"/>',
   download: '<path d="M12 3v12M7 10.5l5 5 5-5M4.5 20h15"/>',
   shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   alert: '<path d="M12 4 2.5 20h19zM12 10v4.5M12 17.5v.01"/>',
+  cron: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 7 8.5 6 8.5-6"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>',
+  trash: '<path d="M5 7h14M9 7V4.5h6V7M7 7l1 13h8l1-13M10 11v5M14 11v5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.01"/>',
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   node: '<path d="M12 2.5 20 7v10l-8 4.5L4 17V7z"/><path d="M9.5 9.5v5.2M9.5 9.5l5 5.2M14.5 9.5v5.2"/>',
@@ -139,6 +147,7 @@ export function Sidebar({ items, active, footer = "" }) {
 export function TopHeader({ pills, searchValue = "" }) {
   return `<div class="brand">${logoMark(30)}<div class="brand__text"><strong>RUSTAMP</strong><span>Server</span></div></div>
 <label class="gsearch">${icon("search", 16)}<input id="gsearch" type="search" placeholder="${esc(t("Search sites"))}" value="${esc(searchValue)}" autocomplete="off" spellcheck="false"><kbd>Ctrl K</kbd></label>
+<div class="resmeter" id="resmeter"></div>
 <div class="pills">${pills.join("")}</div>
 <div class="quick">${Button({ label: t("Add Site"), variant: "primary", action: "add-site", iconName: "plus" })}<button type="button" class="icon-btn icon-btn--lg" data-action="refresh" title="${esc(t("Refresh"))}" aria-label="${esc(t("Refresh"))}">${icon("refresh", 18)}</button><button type="button" class="icon-btn icon-btn--lg theme-btn" data-action="theme" title="${esc(getTheme() === "light" ? t("Switch to dark theme") : t("Switch to light theme"))}" aria-label="${esc(t("Theme"))}">${icon(getTheme() === "light" ? "moon" : "sun", 18)}</button><div class="lang" role="group" aria-label="${esc(t("Language"))}">${["en", "vi"].map((l) => `<button type="button" class="${getLang() === l ? "is-active" : ""}" data-action="lang" data-arg="${l}">${l.toUpperCase()}</button>`).join("")}</div></div>`;
 }
@@ -168,23 +177,28 @@ export function confirmDialog({ title, text, confirmLabel = t("Confirm"), danger
       footer: `${Button({ label: t("Cancel"), variant: "ghost", action: "dlg-no" })}${Button({ label: confirmLabel, variant: danger ? "danger" : "primary", action: "dlg-yes" })}`,
     });
     const root = document.getElementById("modal-root");
-    const done = (v) => { root.removeEventListener("click", on, true); closeModal(); resolve(v); };
+    const done = (v) => { root.removeEventListener("click", on, true); document.removeEventListener("keydown", esc2, true); closeModal(); resolve(v); };
+    // a click on the backdrop or the X cancels; a click on the text inside the dialog must not
+    const closing = (e) => { const c = e.target.closest("[data-close-modal]"); return !!c && (!c.classList.contains("backdrop") || e.target === c); };
     const on = (e) => {
       const a = e.target.closest("[data-action]")?.dataset.action;
       if (a === "dlg-yes") { e.stopPropagation(); done(true); }
-      else if (a === "dlg-no" || e.target.closest("[data-close-modal]")) { e.stopPropagation(); done(false); }
+      else if (a === "dlg-no" || closing(e)) { e.stopPropagation(); done(false); }
     };
+    const esc2 = (e) => { if (e.key === "Escape") done(false); };
     root.addEventListener("click", on, true);
+    document.addEventListener("keydown", esc2, true);
   });
 }
 
 export function toast(text, tone = "ok") {
   const el = document.createElement("div");
   el.className = `toast toast--${tone}`;
-  el.innerHTML = `${icon(tone === "bad" || tone === "warn" ? "alert" : "check", 16)}<span>${esc(text)}</span>`;
+  el.setAttribute("role", tone === "bad" ? "alert" : "status");
+  el.innerHTML = `<span class="toast__ic">${icon(tone === "bad" || tone === "warn" ? "alert" : tone === "info" ? "info" : "check", 15)}</span><span class="toast__t">${esc(text)}</span>`;
   document.getElementById("toasts").appendChild(el);
   setTimeout(() => el.classList.add("is-out"), 4200);
-  setTimeout(() => el.remove(), 4700);
+  setTimeout(() => el.remove(), 4800);
 }
 
 /** Dropdown menus (fixed-positioned so tables never clip them), modal close, Escape. Call once. */

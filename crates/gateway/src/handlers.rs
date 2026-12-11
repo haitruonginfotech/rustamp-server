@@ -222,7 +222,10 @@ pub async fn serve_php_at(root: &Path, pool: &Arc<FcgiPool>, req: Request<Incomi
     match pool.request(&params, &body).await {
         Ok(r) => {
             if !r.stderr.is_empty() {
-                eprintln!("[php stderr] {}", String::from_utf8_lossy(&r.stderr).trim_end());
+                let msg = String::from_utf8_lossy(&r.stderr);
+                let lower = msg.to_ascii_lowercase();
+                let level = if lower.contains("fatal") || lower.contains("parse error") { "error" } else if lower.contains("warning") || lower.contains("deprecated") || lower.contains("notice") { "warn" } else { "info" };
+                rustamp_core::logs::push(level, "php", host, &msg);
             }
             let mut resp = full(StatusCode::from_u16(r.status).unwrap_or(StatusCode::OK), r.body);
             for (k, v) in r.headers {
@@ -232,7 +235,10 @@ pub async fn serve_php_at(root: &Path, pool: &Arc<FcgiPool>, req: Request<Incomi
             }
             resp
         }
-        Err(e) => text(StatusCode::BAD_GATEWAY, &format!("RUSTAMP: PHP worker unreachable ({e})")),
+        Err(e) => {
+            rustamp_core::logs::error("php", host, &format!("PHP worker unreachable ({e})"));
+            text(StatusCode::BAD_GATEWAY, &format!("RUSTAMP: PHP worker unreachable ({e})"))
+        }
     }
 }
 
@@ -290,7 +296,10 @@ pub async fn proxy(mut req: Request<Incoming>, backend: SocketAddr, host_hdr: &s
     });
     let mut res = match sender.send_request(out).await {
         Ok(r) => r,
-        Err(e) => return text(StatusCode::BAD_GATEWAY, &format!("RUSTAMP: backend error ({e}). The backend at {backend} closed the connection or answered something that is not HTTP.")),
+        Err(e) => {
+            rustamp_core::logs::error("gateway", host_hdr.rsplit_once(':').map(|(a, _)| a).unwrap_or(host_hdr), &format!("backend {backend} error: {e}"));
+            return text(StatusCode::BAD_GATEWAY, &format!("RUSTAMP: backend error ({e}). The backend at {backend} closed the connection or answered something that is not HTTP."));
+        }
     };
     if res.status() == StatusCode::SWITCHING_PROTOCOLS {
         if let Some(cu) = client_upgrade {

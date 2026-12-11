@@ -1,11 +1,22 @@
 //! rustampd: runs the gateway, supervises PHP workers and exposes a token-protected control API on loopback.
 
 pub mod api;
+pub mod appinstall;
+pub mod logapi;
+pub mod mcpapi;
+pub mod mcpinstall;
+pub mod resources;
+pub mod secret;
+pub mod sqlbackup;
+pub mod cron;
+pub mod mailman;
+pub mod smtpprobe;
 pub mod apps;
 pub mod dbman;
 pub mod dbtools;
 pub mod doctor;
 pub mod php;
+pub mod shot;
 pub mod pmaman;
 pub mod toolman;
 pub mod phpman;
@@ -61,7 +72,13 @@ pub struct Running {
 pub async fn start(dir: &Path) -> Result<Running, Box<dyn std::error::Error>> {
     let cfg = rustamp_core::load(dir)?;
     let (http, https, control) = (cfg.http_port, cfg.https_port, cfg.control_port);
+    rustamp_core::logs::set_dir(cfg.logs_dir());
+    rustamp_core::logs::info("system", "", &format!("RUSTAMP daemon {} starting (data folder {})", env!("CARGO_PKG_VERSION"), dir.display()));
     let daemon = Arc::new(Daemon::new(dir, cfg)?);
+    // Lets `rustamp mcp` find this daemon even when that CLI lives somewhere else (e.g. inside an AI app extension).
+    if let Ok(me) = std::env::current_exe() {
+        let _ = std::fs::write(dir.join("rustampd.path"), me.to_string_lossy().as_bytes());
+    }
 
     let describe = |port: u16, what: &str| {
         let who = doctor::report(&[(port, what)], std::process::id());
@@ -80,6 +97,9 @@ pub async fn start(dir: &Path) -> Result<Running, Box<dyn std::error::Error>> {
     let tasks = vec![tokio::spawn(api::serve(ctl_l, daemon.clone())), {
         let d = daemon.clone();
         tokio::spawn(async move { autostart_db(&d).await })
+    }, tokio::spawn(cron::scheduler(daemon.clone())), {
+        let d = daemon.clone();
+        tokio::spawn(async move { mailman::autostart(&d).await })
     }];
     Ok(Running { daemon, tasks })
 }
@@ -99,9 +119,11 @@ pub async fn autostart_db(d: &Arc<Daemon>) {
         let taken = [cfg.http_port, cfg.https_port, cfg.control_port, cfg.db_port];
         let Some(p) = (rustamp_core::FALLBACK_DB_PORT..rustamp_core::FALLBACK_DB_PORT + 30).find(|p| !taken.contains(p) && bind_loopback(*p).is_ok()) else {
             eprintln!("database: port {} is busy and no free port was found nearby", cfg.db_port);
+            rustamp_core::logs::error("database", "", &format!("port {} is busy and no free port was found nearby", cfg.db_port));
             return;
         };
         eprintln!("database: port {} is busy, using {p} instead", cfg.db_port);
+        rustamp_core::logs::warn("database", "", &format!("port {} is busy, using {p} instead", cfg.db_port));
         if d.mutate(|c| { c.db_port = p; Ok(()) }).await.is_err() {
             return;
         }
@@ -121,7 +143,10 @@ pub async fn autostart_db(d: &Arc<Daemon>) {
                 d.sync_account().await;
             }
         }
-        Err(x) => eprintln!("database: could not start automatically: {x}"),
+        Err(x) => {
+            eprintln!("database: could not start automatically: {x}");
+            rustamp_core::logs::error("database", "", &format!("could not start automatically: {x}"));
+        }
     }
 }
 
@@ -184,10 +209,12 @@ pub async fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         _ = r.daemon.shutdown.notified() => {}
     }
     eprintln!("shutting down");
+    rustamp_core::logs::info("system", "", "RUSTAMP daemon shutting down");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await; // let the API reply flush
     for t in &r.tasks {
         t.abort();
     }
+    mailman::stop(&r.daemon).await;
     if let Some(db) = r.daemon.db.lock().await.take() {
         db.stop().await; // clean shutdown so the next start needs no crash recovery
     }

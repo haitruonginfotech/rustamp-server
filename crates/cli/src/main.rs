@@ -5,6 +5,8 @@ use std::{
     process::{Command, ExitCode},
 };
 
+mod mcp;
+
 use serde_json::{Value, json};
 
 const BEGIN: &str = "# BEGIN RUSTAMP (managed block, do not edit)";
@@ -34,6 +36,7 @@ USAGE
   rustamp reload                         re-apply config
   rustamp ca                             print the CA certificate path
   rustamp trust                          trust the CA for the current Windows user (certutil -user)
+  rustamp mcp                            MCP server on stdio: lets AI assistants inspect and query the local databases and read site logs
   rustamp hosts [--check|--apply|--remove] print / check / write / remove the *.local / *.test lines in the hosts file (needs Administrator)
 ";
 
@@ -49,6 +52,7 @@ fn run(a: &[String]) -> Result<(), String> {
             Ok(())
         }
         "trust" => trust(),
+        "mcp" => mcp::serve(),
         "hosts" => hosts(a.get(1).map(String::as_str)),
         "status" | "list" => {
             let v = call("GET", "/api/status", None)?;

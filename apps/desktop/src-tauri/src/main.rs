@@ -11,7 +11,7 @@ use std::{
 
 use serde_json::{Value, json};
 use tauri::{
-    Manager, WindowEvent,
+    Manager, RunEvent, WindowEvent,
     menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -184,7 +184,7 @@ fn url_allowed(url: &str) -> bool {
     match scheme {
         "https" if (host.ends_with(".local") && host.len() > 6) || (host.ends_with(".test") && host.len() > 5) => true,
         "http" | "https" if host == "localhost" || host == "127.0.0.1" => true,
-        "https" => ["www.phpmyadmin.net", "www.adminer.org", "www.adminneo.org"].contains(&host) && auth == host,
+        "https" => ["www.phpmyadmin.net", "www.adminer.org", "www.adminneo.org", "mailpit.axllent.org"].contains(&host) && auth == host,
         _ => false,
     }
 }
@@ -284,12 +284,49 @@ async fn apply_hosts(only_if_needed: Option<bool>) -> Result<String, String> {
             return Ok("hosts file already up to date".into());
         }
     }
-    let script = format!("Start-Process -FilePath '{}' -ArgumentList 'hosts','--apply' -Verb RunAs -Wait", cli.display().to_string().replace('\'', "''"));
+    // Elevated run: its output goes to a log file we read back, because Start-Process alone reports success even when
+    // the elevated program failed (and the person never sees that console).
+    let log = std::env::temp_dir().join("rustamp-hosts.log");
+    let _ = std::fs::remove_file(&log);
+    let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+    let inner = format!("& '{}' hosts --apply *> '{}'; exit $LASTEXITCODE", q(&cli), q(&log));
+    let script = format!(
+        "$p = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-EncodedCommand','{}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode",
+        ps_encoded(&inner)
+    );
     let mut c = Command::new("powershell");
     c.args(["-NoProfile", "-Command", &script]);
     hide(&mut c);
     let st = c.status().map_err(|e| e.to_string())?;
-    if st.success() { Ok("hosts file updated (RUSTAMP block only)".into()) } else { Err("cancelled or failed (UAC declined?)".into()) }
+    let out = std::fs::read_to_string(&log).unwrap_or_default();
+    let out = out.trim();
+    if !st.success() {
+        return Err(if out.is_empty() { "cancelled or failed (UAC declined?)".into() } else { format!("failed: {out}") });
+    }
+    // Trust but verify: read the file again (no elevation needed) and make sure every site is really listed now.
+    let mut chk = Command::new(&cli);
+    chk.args(["hosts", "--check"]);
+    hide(&mut chk);
+    if chk.status().map(|s| s.success()).unwrap_or(false) {
+        Ok("hosts file updated (RUSTAMP block only)".into())
+    } else {
+        Err(format!("the elevated step ran but the hosts file still does not list every site{}", if out.is_empty() { String::new() } else { format!(": {out}") }))
+    }
+}
+
+/// UTF-16LE + base64, the form `powershell -EncodedCommand` expects (avoids every quoting problem).
+fn ps_encoded(script: &str) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let mut out = String::new();
+    for ch in bytes.chunks(3) {
+        let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if ch.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if ch.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }
 
 fn show_main(app: &tauri::AppHandle) {
@@ -351,8 +388,16 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![ensure_daemon, stop_daemon, app_version, status, doctor, ports, php_runtimes, api_call, pick_folder, open_folder, add_site, remove_site, open_site, trust_ca, ensure_trust, apply_hosts])
-        .run(tauri::generate_context!())
-        .expect("error while running RUSTAMP desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building RUSTAMP desktop")
+        .run(|_app, event| {
+            // Dev builds (cargo tauri dev) always stop the daemon on exit: a daemon left running keeps its exe
+            // (and the files cargo wants to rewrite) locked on Windows -> "os error 32" on the next build.
+            // Release builds keep the "Quit app (sites keep running)" behaviour.
+            if cfg!(debug_assertions) && matches!(event, RunEvent::Exit) {
+                let _ = tauri::async_runtime::block_on(stop_daemon());
+            }
+        });
 }
 
 #[cfg(test)]

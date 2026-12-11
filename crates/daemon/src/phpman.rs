@@ -345,6 +345,7 @@ async fn install_inner(jobs: &Jobs, bin_php: &Path, rel: &Release) -> Result<(),
     std::fs::rename(&staging, &final_dir).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&part);
     ensure_ini(&final_dir).map_err(|e| format!("installed, but php.ini setup failed: {e}"))?;
+    crate::mailman::configure_new_php(&final_dir, &rustamp_core::data_dir(), bin_php);
     Ok(())
 }
 

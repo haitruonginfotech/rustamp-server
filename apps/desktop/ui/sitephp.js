@@ -3,6 +3,7 @@
 import { esc, icon, toast } from "./components.js";
 import { t } from "./i18n.js";
 import { ctx, api } from "./ctx.js";
+import { tzControl } from "./tzfield.js";
 
 const SP = { by: {}, sub: {}, q: "" }; // by: phpId -> { ext, settings, ini, path, err }
 const norm = (p) => String(p || "").replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
@@ -17,7 +18,6 @@ export function phpIdOf(x) {
 }
 const subOf = (domain) => SP.sub[domain] || "ext";
 
-const TZ = ["UTC", "Asia/Ho_Chi_Minh", "Asia/Bangkok", "Asia/Singapore", "Asia/Tokyo", "Asia/Seoul", "Asia/Shanghai", "Asia/Kolkata", "Asia/Dubai", "Europe/London", "Europe/Paris", "Europe/Berlin", "Europe/Moscow", "America/New_York", "America/Chicago", "America/Los_Angeles", "America/Sao_Paulo", "Australia/Sydney"];
 const ERR = () => [["E_ALL", t("Everything (recommended)")], ["E_ALL & ~E_DEPRECATED", t("Everything except deprecations")], ["E_ALL & ~E_NOTICE & ~E_DEPRECATED", t("Hide notices and deprecations")], ["E_ERROR | E_WARNING | E_PARSE", t("Only errors and warnings")]];
 const GROUPS = () => [
   { title: t("Performance"), ic: "runtimes", fields: [
@@ -40,7 +40,7 @@ export function settingsForm(S, id = "sp-form") {
         const v = S[f.key] ?? "";
         if (f.toggle) return `<button type="button" class="swrow swrow--solo${/^(on|1|true)$/i.test(v) ? " is-on" : ""}" role="switch" aria-checked="${/^(on|1|true)$/i.test(v)}" data-action="sp-flip" data-arg="${esc(f.key)}" data-key="${esc(f.key)}"><span>${esc(/^(on|1|true)$/i.test(v) ? t("On") : t("Off"))}</span><i class="sw" aria-hidden="true"></i><input type="hidden" name="${esc(f.key)}" value="${/^(on|1|true)$/i.test(v) ? "On" : "Off"}"></button>`;
         if (f.choices) { const known = f.choices.some(([k]) => k === v); return `<select name="${esc(f.key)}">${known || !v ? "" : `<option value="${esc(v)}" selected>${esc(v)}</option>`}${f.choices.map(([k, l]) => `<option value="${esc(k)}"${k === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`; }
-        if (f.zones) { const zs = [...new Set([v, ...TZ].filter(Boolean))]; return `<select name="${esc(f.key)}">${v ? "" : `<option value="" selected>—</option>`}${zs.map((z) => `<option value="${esc(z)}"${z === v ? " selected" : ""}>${esc(z)}</option>`).join("")}</select>`; }
+        if (f.zones) return tzControl(f.key, v);
         return `<div class="sp-in"><input name="${esc(f.key)}" value="${esc(v)}" autocomplete="off" spellcheck="false">${f.suffix ? `<em>${esc(f.suffix)}</em>` : ""}</div><div class="chips chips--sm">${f.presets.map((pr) => `<button type="button" class="chip${pr === v ? " is-active" : ""}" data-action="sp-preset" data-arg="${esc(f.key + "|" + pr)}">${esc(pr)}</button>`).join("")}</div>`;
       };
   return `<form id="${id}" class="sp-form">${GROUPS().map((g) => `<section class="spanel"><h4>${icon(g.ic, 15)}${esc(g.title)}</h4>${g.fields.map((f) => `<div class="sp-field"><div><b>${esc(f.label)}</b><small>${esc(f.hint)}</small></div><div class="sp-ctl">${ctl(f)}</div></div>`).join("")}</section>`).join("")}</form>`;

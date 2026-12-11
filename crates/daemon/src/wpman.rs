@@ -22,6 +22,8 @@ const SHA1_URL: &str = "https://wordpress.org/latest.zip.sha1";
 pub struct Opts {
     pub domain: String,
     pub root: PathBuf,
+    /// Scratch folder for the download and unpacking: outside the site, so nothing of it is ever served or left in the project.
+    pub tmp: PathBuf,
     pub php_dir: PathBuf,
     pub site_url: String,
     pub db_name: String,
@@ -82,7 +84,10 @@ pub async fn install(jobs: Arc<Jobs>, o: Opts) {
         }
         g.insert(id.clone(), Job { id: id.clone(), version: "WordPress".into(), state: "downloading", received: 0, total: 0, error: None });
     }
-    match run(&jobs, &id, &o).await {
+    let res = run(&jobs, &id, &o).await;
+    let _ = std::fs::remove_dir_all(&o.tmp);
+    let _ = std::fs::remove_dir(o.root.join(".downloads")); // left by older versions
+    match res {
         Ok(()) => step(&jobs, &id, "done"),
         Err(e) => phpman::set(&jobs, &id, |j| {
             j.state = "error";
@@ -95,7 +100,7 @@ async fn run(jobs: &Jobs, id: &str, o: &Opts) -> Result<(), String> {
     use sha1::{Digest, Sha1};
     let php = php_exe(&o.php_dir).ok_or_else(|| format!("php CLI not found in {}", o.php_dir.display()))?;
     folder_ready(&o.root)?;
-    let dl = o.root.join(".downloads");
+    let dl = o.tmp.clone();
     std::fs::create_dir_all(&dl).map_err(|e| e.to_string())?;
     let zip = dl.join("wordpress-latest.zip");
     let ok = phpman::curl().args(["-fsSL", "--max-time", "600", "-o"]).arg(&zip).arg(ZIP_URL).status().await.map_err(|e| format!("cannot run curl: {e}"))?;

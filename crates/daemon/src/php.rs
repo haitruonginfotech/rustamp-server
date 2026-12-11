@@ -79,15 +79,20 @@ pub fn free_ports(n: usize) -> Vec<u16> {
 
 pub struct PhpWorkers {
     pub pool: Arc<FcgiPool>,
+    /// Extra `-d name=value` settings these workers were started with (where this site's mail goes).
+    pub extra: Vec<String>,
     _cancel: watch::Sender<bool>, // dropping stops the supervisors and kills the children
 }
 
-fn command(php_dir: &Path, port: u16) -> Command {
+fn command(php_dir: &Path, port: u16, extra: &[String]) -> Command {
     let mut c = Command::new(php_dir.join(php_cgi_name()));
     c.arg("-b").arg(format!("127.0.0.1:{port}"));
     let ini = php_dir.join("php.ini");
     if ini.is_file() {
         c.arg("-c").arg(php_dir);
+    }
+    for e in extra {
+        c.arg("-d").arg(e);
     }
     c.current_dir(php_dir)
         .env("PHP_FCGI_MAX_REQUESTS", "10000")
@@ -101,17 +106,17 @@ fn command(php_dir: &Path, port: u16) -> Command {
 }
 
 /// Start `n` php-cgi workers and wait (up to 5 s) until they accept connections.
-pub async fn spawn_workers(php_dir: &Path, n: usize) -> Result<PhpWorkers, String> {
+pub async fn spawn_workers(php_dir: &Path, n: usize, extra: &[String]) -> Result<PhpWorkers, String> {
     if !php_dir.join(php_cgi_name()).is_file() {
         return Err(format!("{} not found in {}", php_cgi_name(), php_dir.display()));
     }
     let ports = free_ports(n);
     let (tx, rx) = watch::channel(false);
     for port in &ports {
-        let (dir, port, mut rx) = (php_dir.to_path_buf(), *port, rx.clone());
+        let (dir, port, mut rx, extra) = (php_dir.to_path_buf(), *port, rx.clone(), extra.to_vec());
         tokio::spawn(async move {
             loop {
-                let Ok(mut child) = command(&dir, port).spawn() else {
+                let Ok(mut child) = command(&dir, port, &extra).spawn() else {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     if rx.has_changed().is_err() {
                         return;
@@ -119,7 +124,7 @@ pub async fn spawn_workers(php_dir: &Path, n: usize) -> Result<PhpWorkers, Strin
                     continue;
                 };
                 tokio::select! {
-                    _ = child.wait() => {}                    // crashed or recycled → restart
+                    _ = child.wait() => { rustamp_core::logs::warn("php", "", &format!("php-cgi on port {port} exited, restarting it")); } // crashed or recycled → restart
                     _ = rx.changed() => { let _ = child.kill().await; return; }
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -135,7 +140,7 @@ pub async fn spawn_workers(php_dir: &Path, n: usize) -> Result<PhpWorkers, Strin
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    Ok(PhpWorkers { pool: Arc::new(FcgiPool::new(addrs)), _cancel: tx })
+    Ok(PhpWorkers { pool: Arc::new(FcgiPool::new(addrs)), extra: extra.to_vec(), _cancel: tx })
 }
 
 #[cfg(test)]

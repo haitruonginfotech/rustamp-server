@@ -1,0 +1,8 @@
+{
+  "name": "rustamp",
+  "version": "0.1.0",
+  "description": "RUSTAMP Server for Claude Code: browse local databases, run capped queries, import .sql files and read website logs without feeding dumps to the model.",
+  "author": { "name": "Hai Truong IT" },
+  "homepage": "https://github.com/haitruonginfotech/rustamp-server",
+  "license": "MIT"
+}

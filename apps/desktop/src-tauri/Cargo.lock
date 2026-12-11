@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-core"
-version = "0.0.2"
+version = "0.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "rustamp-desktop"
-version = "0.0.2"
+version = "0.3.3"
 dependencies = [
  "rfd",
  "rustamp-core",

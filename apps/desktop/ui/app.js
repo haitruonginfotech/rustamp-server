@@ -10,6 +10,15 @@ import { loadStack, stackSection, stackBusy, STACK_ACTIONS } from "./stack.js";
 import { loadDb, dbServerSection, databasesPage, appsNav, appPage, DB_ACTIONS } from "./dbpage.js";
 import { WIZ_ACTIONS, wizInput, wizSubmitEvent } from "./wizard.js";
 import { siteCards } from "./sitepage.js";
+import { PREVIEW_ACTIONS } from "./sitepreview.js";
+import { mcpPage, MCP_ACTIONS, loadMcp } from "./mcppage.js";
+import { BACKUP_ACTIONS } from "./backuppanel.js";
+import { cronPage, CRON_ACTIONS, loadCron } from "./cronpage.js";
+import { mailPage, MAIL_ACTIONS, loadMail } from "./mailpage.js";
+import { dashNumbers, dashCharts, quickLinks, loadDash, loadRes, resPanel, resMeter } from "./dashpage.js";
+import { logsPage, LOGS_ACTIONS, logsInput, logsAfterRender, startLogs, stopLogs } from "./logspage.js";
+import { removeSiteDialog } from "./removesite.js";
+import { withProgress } from "./busy.js";
 
 const invoke = tauriInvoke;
 const $ = (id) => document.getElementById(id);
@@ -27,10 +36,12 @@ const NAV = [
   ] },
   { id: "node", label: "Node.js", iconName: "node", tech: "node" },
   { id: "python", label: "Python", iconName: "terminal", tech: "python" },
-  { heading: "Apps" },
-  { apps: true }, // phpMyAdmin, Adminer, AdminNeo...: whatever sits in <root>\apps
+  { id: "apps", label: "Apps", iconName: "folder", tech: "neutral", apps: true }, // dropdown: phpMyAdmin, Adminer, AdminNeo... whatever sits in <root>\apps
   { heading: "Tools" },
   { id: "logs", label: "Logs", iconName: "logs", tech: "neutral" },
+  { id: "cron", label: "Cron", iconName: "cron", tech: "neutral" },
+  { id: "mail", label: "Mail", iconName: "mail", tech: "neutral" },
+  { id: "mcp", label: "MCP", iconName: "mcp", tech: "neutral" },
   { heading: "System" },
   { id: "settings", label: "Settings", iconName: "settings", tech: "neutral" },
   { id: "ports", label: "Port Manager", iconName: "ports", tech: "ports" },
@@ -63,8 +74,13 @@ try { const u = JSON.parse(localStorage.getItem("rustamp.sites.ui") || "{}"); if
 const saveSitesUi = () => { try { localStorage.setItem("rustamp.sites.ui", JSON.stringify({ sort: state.siteSort, view: state.siteView, open: [...state.openSites] })); } catch { /* not persisted */ } };
 
 /* ---------- helpers ---------- */
+/** The Apps entry of the Stack menu: a dropdown (like Databases) listing what is installed in <root>\\apps. Hidden until the list is known. */
+const appsGroup = (n) => {
+  const children = appsNav();
+  return children.length ? [{ ...n, label: t(n.label), children, open: state.navOpen.has("apps") }] : [];
+};
 const tail = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-const siteState = (x) => (x.error ? "error" : x.running ? "running" : "stopped");
+const siteState = (x) => (x.error ? "error" : x.running && !x.stopped ? "running" : "stopped");
 const sites = () => state.status?.sites || [];
 
 function sitePill(x) {
@@ -77,19 +93,19 @@ function renderChrome() {
   const st = state.status;
   const up = state.daemon === "up";
   const u = state.update;
+  // Two pills instead of five: one for the services, one for the ports; the update pill only shows when there is something to do.
+  const down = state.daemon === "down";
   const pills = [
-    StatusPill({ compact: true, tone: up ? "live" : state.daemon === "down" ? "bad" : "info", label: t("Daemon"), value: up ? t("Running") : state.daemon === "down" ? t("Offline") : t("Starting…"), title: state.daemonMsg }),
-    StatusPill({ compact: true, tone: up ? "live" : "info", label: t("Gateway"), value: up ? t("Active") : "—" }),
-    StatusPill({ tone: "neutral", dot: false, label: "HTTP", value: st ? st.http_port : "—" }),
-    StatusPill({ tone: "neutral", dot: false, label: "HTTPS", value: st ? st.https_port : "—" }),
-    StatusPill({ optional: true, tone: u.state === "available" ? "warn" : "neutral", dot: u.state === "available", label: t("Update"), value: u.state === "available" ? `v${u.version}` : u.state === "uptodate" ? t("Up to date") : "—" }),
+    StatusPill({ tone: up ? "live" : down ? "bad" : "info", label: "", value: up ? t("Online") : down ? t("Offline") : t("Starting…"), title: up ? `${t("Daemon")}: ${t("Running")} · ${t("Gateway")}: ${t("Active")}` : state.daemonMsg }),
+    StatusPill({ tone: "neutral", dot: false, label: "", value: st ? `:${st.http_port} · :${st.https_port}` : "—", title: st ? `HTTP :${st.http_port} · HTTPS :${st.https_port}` : "" }),
+    ...(u.state === "available" ? [StatusPill({ tone: "warn", label: t("Update"), value: `v${u.version}`, title: t("v{v} available", { v: u.version }) })] : []),
   ];
   // The search box lives in the header; build it once so typing never loses focus, then only swap the pills.
   if (!$("gsearch")) $("topbar").innerHTML = TopHeader({ pills, searchValue: state.query });
   else document.querySelector(".pills").innerHTML = pills.join("");
-  const running = sites().filter((s) => s.running).length;
+  const running = sites().filter((s) => s.running && !s.stopped).length;
   $("sidebar").innerHTML = Sidebar({
-    items: NAV.flatMap((n) => (n.heading ? [{ heading: t(n.heading) }] : n.apps ? appsNav() : [{ ...n, label: t(n.label), children: n.children?.map((c) => ({ ...c, label: t(c.label) })), open: state.navOpen.has(n.id), badge: n.id === "sites" && sites().length ? String(sites().length) : "" }])),
+    items: NAV.flatMap((n) => (n.heading ? [{ heading: t(n.heading) }] : n.apps ? appsGroup(n) : [{ ...n, label: t(n.label), children: n.children?.map((c) => ({ ...c, label: t(c.label) })), open: state.navOpen.has(n.id), badge: n.id === "sites" && sites().length ? String(sites().length) : "" }])),
     active: state.page,
     footer: `<span>${esc(t("Version {v}", { v: state.version || "…" }))}</span><span>${esc(t("{r} of {n} sites running", { r: running, n: sites().length }))}</span>`,
   });
@@ -108,6 +124,7 @@ function renderPage(force = false) {
   const a = document.activeElement, id = a && a.id, pos = a && a.selectionStart;
   $("page").innerHTML = html;
   if (id && $(id)) { $(id).focus(); try { $(id).setSelectionRange(pos, pos); } catch { /* not a text input */ } }
+  if (state.page === "logs") logsAfterRender();
 }
 function render(force = false) { renderChrome(); renderPage(force); }
 
@@ -115,33 +132,27 @@ function render(force = false) { renderChrome(); renderPage(force); }
 function dashboard() {
   const st = state.status;
   const list = sites();
-  const running = list.filter((s) => s.running).length;
+  const running = list.filter((s) => s.running && !s.stopped).length;
   const errors = list.filter((s) => s.error).length;
+  const n = dashNumbers();
   const stats = [
     StatsCard({ label: t("Sites"), value: list.length, hint: list.length ? t("{n} running", { n: running }) : t("None yet"), iconName: "sites" }),
-    StatsCard({ label: t("Running now"), value: running, hint: errors ? t("{n} with errors", { n: errors }) : t("All healthy"), tone: running ? "live" : "neutral", iconName: "server" }),
-    StatsCard({ label: t("Gateway"), value: st ? `:${st.https_port}` : "—", hint: st ? `HTTP :${st.http_port} · HTTPS :${st.https_port}` : t("Waiting for daemon"), iconName: "ports" }),
-    StatsCard({ label: t("Version"), value: state.version || "—", hint: state.update.state === "available" ? t("v{v} available", { v: state.update.version }) : "RUSTAMP Server", iconName: "updates" }),
+    StatsCard({ label: t("Requests (30 min)"), value: n.req, hint: n.err ? t("{n} server errors", { n: n.err }) : t("No server errors"), tone: n.err ? "bad" : "info", iconName: "ports" }),
+    StatsCard({ label: t("Avg response"), value: n.req ? `${n.avg} ms` : "—", hint: n.req ? (n.avg > 800 ? t("Slow") : t("Fast")) : t("No data yet"), tone: n.avg > 800 ? "warn" : "live", iconName: "server" }),
+    StatsCard({ label: t("Gateway"), value: st ? `:${st.https_port}` : "—", hint: st ? `HTTP :${st.http_port} · HTTPS :${st.https_port}` : t("Waiting for daemon"), iconName: "updates" }),
   ].join("");
-  const steps = `<div class="grid-3">
-    ${Card({ iconName: "shield", title: t("Trust the certificate"), text: t("Lets your browser open <code>https://*.local</code> without warnings. Limited to <code>.local</code> names, installed for your user only."), footer: Button({ label: t("Trust RUSTAMP CA"), variant: "secondary", action: "trust-ca" }) + '<span class="msg" id="msg-trust"></span>' })}
-    ${Card({ iconName: "server", title: t("Make *.local resolve"), text: t("Writes one managed block to the Windows hosts file (backup first). Windows will ask for administrator approval."), footer: Button({ label: t("Update hosts file"), variant: "secondary", action: "apply-hosts" }) + '<span class="msg" id="msg-hosts"></span>' })}
-    ${Card({ iconName: "plus", title: t("Add your first site"), text: t("Point RUSTAMP at a PHP, static or proxied project and it is served on a clean <code>.local</code> address."), footer: Button({ label: t("Add Site"), variant: "primary", action: "add-site", iconName: "plus" }) })}
-  </div>`;
-  const recent = list.length
-    ? DataTable({
-        columns: [
-          { label: t("Status"), render: sitePill },
-          { label: t("Site"), render: (x) => `<button class="link" data-action="site-open" data-arg="${esc(x.url)}">${esc(x.domain)}${icon("external", 14)}</button>` },
-          { label: t("Type"), render: (x) => esc(typeLabel(x)) },
-        ],
-        rows: list.slice(0, 5),
-      })
-    : "";
+  const quick = quickLinks([
+    { icon: "plus", label: t("Add Site"), hint: t("PHP, static or proxy"), action: "add-site" },
+    { icon: "wordpress", label: t("New WordPress"), hint: t("Fresh install"), action: "add-site", arg: "wordpress" },
+    { icon: "shield", label: t("Trust certificate"), hint: t("https://*.local without warnings"), action: "trust-ca", msg: "msg-trust" },
+    { icon: "server", label: t("Update hosts file"), hint: t("Make *.local resolve"), action: "apply-hosts", msg: "msg-hosts" },
+    { icon: "sites", label: t("Sites"), hint: t("{n} running", { n: running }), action: "nav", arg: "sites" },
+    { icon: "databases", label: t("Databases"), hint: t("MySQL / MariaDB"), action: "nav", arg: "databases" },
+    { icon: "logs", label: t("Logs"), hint: t("Apps and websites"), action: "nav", arg: "logs" },
+    { icon: "mcp", label: t("MCP"), hint: t("Let an AI read your database"), action: "nav", arg: "mcp" },
+  ]);
   return pageTitle(t("Dashboard"), t("Your local development environment at a glance.")) +
-    `<div class="stats">${stats}</div>` +
-    PageSection({ title: t("Get started"), subtitle: t("Two one-time steps so https://name.local works in your browser."), body: steps }) +
-    (list.length ? PageSection({ title: t("Your sites"), actions: Button({ label: t("View all"), variant: "ghost", action: "nav", arg: "sites" }), body: recent }) : "");
+    quick + `<div class="stats">${stats}</div>` + dashCharts(list, typeLabel);
 }
 
 const typeLabel = (x) => ({ php: t("PHP"), static: t("Static"), proxy: t("Proxy"), app: t("App") }[x.kind] || x.kind);
@@ -191,15 +202,15 @@ function sitesPage() {
   }
   const count = (f) => all.filter((x) => f === "all" || siteState(x) === f).length;
   const rows = filteredSites();
-  const card = (f, label, tone, ic) => `<button type="button" class="stat stat--btn stat--${tone}${state.siteFilter === f ? " is-on" : ""}" data-action="site-filter" data-arg="${f}" aria-pressed="${state.siteFilter === f}">${`<div class="stat__top"><span>${esc(label)}</span>${icon(ic, 16)}</div>`}<div class="stat__value">${count(f)}</div></button>`;
-  const stats = `<div class="stats stats--sites">${card("all", t("Total sites"), "neutral", "sites")}${card("running", t("Running"), "live", "check")}${card("stopped", t("Stopped"), "neutral", "server")}${card("error", t("Errors"), count("error") ? "bad" : "neutral", "alert")}</div>`;
+  const pill = (f, label, tone) => `<button type="button" class="fpill fpill--${tone}${state.siteFilter === f ? " is-on" : ""}" data-action="site-filter" data-arg="${f}" aria-pressed="${state.siteFilter === f}"><i class="fpill__dot"></i><span>${esc(label)}</span><b>${count(f)}</b></button>`;
+  const stats = `<div class="fpills" role="group">${pill("all", t("Total sites"), "all")}${pill("running", t("Running"), "live")}${pill("stopped", t("Stopped"), "idle")}${pill("error", t("Errors"), count("error") ? "bad" : "idle")}</div>`;
   const allOpen = rows.length && rows.every((x) => state.openSites.has(x.domain));
   const toolbar = `<div class="toolbar"><label class="search">${icon("search", 16)}<input id="site-q" placeholder="${esc(t("Filter sites"))}" value="${esc(state.query)}" autocomplete="off" spellcheck="false"></label>
     <div class="section__actions"><label class="sortsel"><span class="subtle">${esc(t("Sort"))}</span><select id="site-sort" aria-label="${esc(t("Sort"))}"><option value="name"${state.siteSort === "name" ? " selected" : ""}>${esc(t("Name"))}</option><option value="status"${state.siteSort === "status" ? " selected" : ""}>${esc(t("Status"))}</option></select></label>
     ${rows.length > 1 ? `<button type="button" class="btn btn--ghost btn--sm" data-action="${allOpen ? "site-collapse-all" : "site-expand-all"}">${esc(allOpen ? t("Collapse all") : t("Expand all"))}</button>` : ""}
     <div class="seg" role="group" aria-label="${esc(t("View"))}"><button type="button" class="${state.siteView === "list" ? "is-active" : ""}" data-action="site-view" data-arg="list" title="${esc(t("List"))}" aria-label="${esc(t("List"))}">${icon("list", 16)}</button><button type="button" class="${state.siteView === "grid" ? "is-active" : ""}" data-action="site-view" data-arg="grid" title="${esc(t("Grid"))}" aria-label="${esc(t("Grid"))}">${icon("grid", 16)}</button></div></div></div>`;
   const ui = { tab: (d) => state.siteTabs[d] || "overview", http: state.status?.http_port, https: state.status?.https_port, view: state.siteView };
-  return pageTitle(t("Sites"), t("Manage your local development sites."), add) + stats + toolbar +
+  return pageTitle(t("Sites"), t("Manage your local development sites."), add) + `<div class="sitebar">${stats}${toolbar}</div>` +
     (rows.length ? siteCards(rows, state.openSites, () => "", ui) : `<div class="table-wrap"><div class="empty-row">${esc(t("No sites match this filter."))}</div></div>`);
 }
 
@@ -337,13 +348,6 @@ function runtimePage(title, kind, text) {
 const nodePage = () => runtimePage("Node.js", "nodejs", t("Node.js versions for your sites and tooling."));
 const pythonPage = () => runtimePage("Python", "python", t("Python versions for your sites and tooling."));
 
-function logsPage() {
-  return pageTitle(t("Logs"), t("Gateway, PHP and site logs in one place.")) + EmptyStateCard({
-    iconName: "logs", title: t("Logs are coming"),
-    text: t("A live log viewer for the gateway and each site is planned. For now, run rustampd in a terminal to read its output."),
-  });
-}
-
 /* ---------- Updates / Settings ---------- */
 function updatesPage() {
   const u = state.update;
@@ -379,7 +383,7 @@ function settingsPage() {
     PageSection({ title: t("Tray"), body: Card({ text: t("Closing the window keeps RUSTAMP running in the system tray so your sites stay up. Right-click the tray icon to quit for real.") }) });
 }
 
-const PAGES = { dashboard, sites: sitesPage, ports: portsPage, server: serverPage, php: () => phpPage(pageTitle), databases: () => databasesPage(pageTitle), mysql: mysqlPage, mariadb: mariadbPage, node: nodePage, python: pythonPage, logs: logsPage, updates: updatesPage, settings: settingsPage };
+const PAGES = { dashboard, sites: sitesPage, ports: portsPage, server: serverPage, php: () => phpPage(pageTitle), databases: () => databasesPage(pageTitle), mysql: mysqlPage, mariadb: mariadbPage, node: nodePage, python: pythonPage, logs: () => logsPage(pageTitle, sites()), cron: () => cronPage(pageTitle), mail: () => mailPage(pageTitle), mcp: () => mcpPage(pageTitle), updates: updatesPage, settings: settingsPage };
 
 /* ---------- actions ---------- */
 // Spinner on a button without re-rendering the page (the inputs keep what was typed). Returns the undo function.
@@ -407,6 +411,7 @@ async function checkPorts(show) {
 function setMsg(id, text, ok) { const el = $(id); if (el) { el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); } }
 
 const ACTIONS = {
+  "res-details": () => showModal({ title: t("Resource usage"), body: resPanel(), wide: true }),
   nav: (a) => go(a),
   "nav-toggle": (a) => { state.navOpen.has(a) ? state.navOpen.delete(a) : state.navOpen.add(a); renderChrome(); },
   refresh: () => refresh(true),
@@ -423,45 +428,85 @@ const ACTIONS = {
   "site-open": async (a) => { try { await invoke("open_site", { url: a }); } catch (e) { toast(String(e), "bad"); } },
   "site-server": async (a) => {
     const i = a.indexOf("|"), domain = a.slice(0, i), server = a.slice(i + 1);
-    try { await api("POST", `/api/sites/${domain}/server`, { server }); toast(t("{d} now uses {s}", { d: domain, s: server === "gateway" ? "RUSTAMP gateway" : server === "nginx" ? "Nginx" : "Apache" })); await refresh(true); } catch (e) { toast(String(e), "bad"); }
+    const name = server === "gateway" ? "RUSTAMP gateway" : server === "nginx" ? "Nginx" : "Apache";
+    const r = await withProgress({ title: t("Switching {d} to {s}", { d: domain, s: name }), steps: [{ id: "sw", label: t("Switch the web server") }, { id: "ld", label: t("Reload the site list") }] }, async (p) => {
+      p.start("sw"); await api("POST", `/api/sites/${domain}/server`, { server }); p.done("sw");
+      p.start("ld"); await refresh(true); p.done("ld");
+    });
+    if (r.ok) toast(t("{d} now uses {s}", { d: domain, s: name }));
   },
   "site-remove": async (a) => {
-    if (!(await confirmDialog({ title: t("Remove {d}?", { d: a }), text: t("The site is removed from RUSTAMP. Your files are not deleted."), confirmLabel: t("Remove site"), danger: true }))) return;
-    try { await invoke("remove_site", { domain: a }); toast(t("{d} removed", { d: a })); await refresh(true); const h = await syncHosts(); if (!h.ok) toast(t("The hosts file was not updated: {e}", { e: h.msg }), "warn"); } catch (e) { toast(String(e), "bad"); }
+    let plan;
+    try { plan = await api("GET", `/api/sites/${a}/remove-plan`); } catch (e) { toast(String(e), "bad"); return; }
+    const choice = await removeSiteDialog(a, plan);
+    if (!choice) return;
+    const steps = [{ id: "site", label: t("Remove the site from RUSTAMP") }];
+    if (choice.files) steps.push({ id: "files", label: t("Delete the project folder") });
+    if (choice.database) steps.push({ id: "db", label: t("Delete the database") });
+    steps.push({ id: "hosts", label: t("Clean up the hosts file") }, { id: "list", label: t("Refresh the site list") });
+    const res = await withProgress({ title: t("Removing {d}", { d: a }), steps, delay: 0 }, async (p) => {
+      // one request does all of these, so they are all "in progress" until it answers
+      for (const s of steps.slice(0, steps.length - 2)) p.start(s.id);
+      const r = await api("POST", `/api/sites/${a}/remove`, choice);
+      p.done("site");
+      if (choice.files) { r.removed_files ? p.done("files") : p.warn("files", t("not deleted")); }
+      if (choice.database) { r.dropped_database ? p.done("db", r.dropped_database) : p.warn("db", t("not deleted")); }
+      (r.warnings || []).forEach((w) => toast(w, "warn"));
+      p.start("hosts");
+      const h = await syncHosts();
+      if (h.ok) p.done("hosts"); else p.warn("hosts", t("The hosts file was not updated: {e}", { e: h.msg }));
+      p.start("list"); await refresh(true); p.done("list");
+      return r;
+    });
+    if (res.ok) {
+      const r = res.value, parts = [t("{d} removed", { d: a })];
+      if (r.removed_files) parts.push(t("project folder deleted"));
+      if (r.dropped_database) parts.push(t("database {n} deleted", { n: r.dropped_database }));
+      toast(parts.join(" · "));
+    }
   },
   "ports-refresh": () => loadPorts(true),
   "port-inspect": (a) => { const r = findPort(a); if (r) inspectPort(r); },
   "port-diagnose": (a) => { const r = findPort(a); if (r) diagnosePort(r); },
-  "trust-ca": async () => { try { const m = await invoke("trust_ca"); setMsg("msg-trust", m, true); toast(m); } catch (e) { setMsg("msg-trust", String(e), false); } },
-  "apply-hosts": async () => { try { const m = await invoke("apply_hosts"); setMsg("msg-hosts", m, true); toast(m); } catch (e) { setMsg("msg-hosts", String(e), false); } },
+  "trust-ca": async () => {
+    const r = await withProgress({ title: t("Trusting the RUSTAMP certificate"), subtitle: t("Windows may ask you to confirm."), steps: [{ id: "ca", label: t("Add the RUSTAMP CA to Windows") }] }, async (p) => { p.start("ca"); const m = await invoke("trust_ca"); p.done("ca"); return m; });
+    if (r.ok) { setMsg("msg-trust", r.value, true); toast(r.value); } else setMsg("msg-trust", r.error, false);
+  },
+  "apply-hosts": async () => {
+    const r = await withProgress({ title: t("Updating the hosts file"), subtitle: t("Windows may ask you to confirm."), steps: [{ id: "h", label: t("Write the site names to the hosts file") }] }, async (p) => { p.start("h"); const m = await invoke("apply_hosts"); p.done("h"); return m; });
+    if (r.ok) { setMsg("msg-hosts", r.value, true); toast(r.value); } else setMsg("msg-hosts", r.error, false);
+  },
   "check-update": () => checkUpdate(false),
   "install-update": () => installUpdate(),
   lang: (a) => { setLang(a); $("topbar").innerHTML = ""; render(true); },
   "root-browse": async () => { try { const p = await invoke("pick_folder"); if (p) $("root-input").value = p; } catch (e) { toast(String(e), "bad"); } },
   "root-save": async () => {
-    try { await api("PUT", "/api/settings", { data_root: $("root-input").value.trim() }); await loadPhp(); setMsg("msg-root", t("Saved."), true); toast(t("Data folder saved")); }
-    catch (e) { setMsg("msg-root", String(e), false); }
+    const r = await withProgress({ title: t("Changing the data folder"), steps: [{ id: "s", label: t("Save and restart the services") }, { id: "p", label: t("Reload PHP versions") }] }, async (p) => {
+      p.start("s"); await api("PUT", "/api/settings", { data_root: $("root-input").value.trim() }); p.done("s");
+      p.start("p"); await loadPhp(); p.done("p");
+    });
+    if (r.ok) { setMsg("msg-root", t("Saved."), true); toast(t("Data folder saved")); } else setMsg("msg-root", r.error, false);
   },
   "ports-preset": (a) => { const [h, s] = a.split(","); $("port-http").value = h; $("port-https").value = s; setMsg("msg-ports", "", true); },
   "ports-db": (a) => { $("port-db").value = a; setMsg("msg-ports", "", true); },
   "ports-check": async () => { await checkPorts(true); },
   "ports-save": async () => {
     const http = Number($("port-http").value), https = Number($("port-https").value);
-    const done = busyBtn("ports-save-btn");
-    try {
-      const db = Number($("port-db").value);
-      const r = await api("PUT", "/api/settings", { http_port: http, https_port: https, db_port: db });
-      state.dbPort = r.db_port;
-      await refresh(true); loadDb();
-      toast(t("Ports saved: HTTP {h}, HTTPS {s}, database {d}", { h: http, s: https, d: r.db_port }));
-      done(); setMsg("msg-ports", t("Saved."), true);
-    } catch (e) {
-      done(); setMsg("msg-ports", String(e), false); toast(String(e), "bad");
-    }
+    const db = Number($("port-db").value);
+    const res = await withProgress({ title: t("Saving the ports"), steps: [{ id: "s", label: t("Apply the new ports and restart the services") }, { id: "l", label: t("Reload the site list") }] }, async (p) => {
+      p.start("s"); const r = await api("PUT", "/api/settings", { http_port: http, https_port: https, db_port: db }); state.dbPort = r.db_port; p.done("s");
+      p.start("l"); await refresh(true); loadDb(); p.done("l");
+      return r;
+    });
+    if (res.ok) { toast(t("Ports saved: HTTP {h}, HTTPS {s}, database {d}", { h: http, s: https, d: res.value.db_port })); setMsg("msg-ports", t("Saved."), true); }
+    else setMsg("msg-ports", res.error, false);
   },
   x: () => {},
   ...PHP_ACTIONS,
   ...SITEPHP_ACTIONS,
+  ...PREVIEW_ACTIONS,
+  ...LOGS_ACTIONS,
+  ...MCP_ACTIONS, ...BACKUP_ACTIONS, ...CRON_ACTIONS, ...MAIL_ACTIONS,
   ...STACK_ACTIONS,
   ...WIZ_ACTIONS,
   ...DB_ACTIONS,
@@ -480,6 +525,7 @@ document.addEventListener("input", (e) => {
   else if (id === "site-sort") { state.siteSort = e.target.value; saveSitesUi(); renderPage(true); }
   else if (id === "site-q") { state.query = e.target.value; $("gsearch").value = state.query; renderPage(true); }
   else if (id === "port-q") { state.portQuery = e.target.value; renderPage(true); }
+  else if (logsInput(e)) { /* handled */ }
   else if (wizInput(e)) { /* handled */ }
   else if (phpInput(e) || sitePhpInput(e)) { /* handled */ }
 });
@@ -489,8 +535,15 @@ document.addEventListener("keydown", (e) => {
 });
 
 function go(page, focusPage = true) {
+  if (state.page === "logs" && page !== "logs") stopLogs();
   state.page = page;
-  for (const n of NAV) if (n.children?.some((c) => c.id === page)) state.navOpen.add(n.id); // open the group that holds the page
+  if (page === "logs") startLogs();
+  if (page === "mcp") loadMcp();
+  if (page === "cron") loadCron();
+  if (page === "mail") loadMail();
+  if (page === "dashboard") loadDash().then(() => renderPage(false));
+  for (const n of NAV) if (n.children?.some((c) => c.id === page)) state.navOpen.add(n.id);
+  if (String(page).startsWith("app:")) state.navOpen.add("apps"); // open the group that holds the page
   render(true);
   if (page === "ports") loadPorts();
   if (page === "php") { loadPhp(); loadReleases(); }
@@ -543,6 +596,8 @@ async function boot() {
   loadPhp();
   loadDb(); // also fills the Apps menu
   setInterval(() => refresh(false), 4000);
+  setInterval(() => { if (state.daemon === "up") loadRes().then(() => { const m = $("resmeter"); if (m) m.innerHTML = resMeter(); }); }, 2000);
+  setInterval(() => { if (state.page === "dashboard") loadDash().then(() => renderPage(false)); }, 5000);
   setInterval(() => { if (state.page === "php" && phpBusy()) loadPhp(false); }, 1000);
   setInterval(() => { if (["server", "node", "python", "mysql", "mariadb"].includes(state.page)) stackBusy().forEach((k) => loadStack(k)); }, 1000);
   setTimeout(() => checkUpdate(true), 2500);

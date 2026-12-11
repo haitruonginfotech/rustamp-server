@@ -26,6 +26,8 @@ pub struct WebSite {
     /// php-cgi executable, for Apache (it runs PHP as plain CGI: no query-string trouble, works with .htaccess)
     pub php_cgi: Option<PathBuf>,
     pub port: u16,
+    /// Extra php.ini folder for this site (Apache only): where its mail goes.
+    pub scan_dir: Option<PathBuf>,
 }
 
 fn fwd(p: &Path) -> String {
@@ -97,6 +99,9 @@ pub fn apache_conf(base: &Path, prefix: &Path, sites: &[WebSite]) -> String {
             let dir = cgi.parent().map(fwd).unwrap_or_default();
             let name = cgi.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             s.push_str(&format!("  ScriptAlias /rustamp-php{i}/ \"{dir}/\"\n  <Directory \"{dir}\">\n    Require all granted\n    Options FollowSymLinks\n    AllowOverride None\n  </Directory>\n  AddHandler rustamp-php{i} .php\n  Action rustamp-php{i} \"/rustamp-php{i}/{name}\"\n  SetEnv REDIRECT_STATUS 200\n"));
+            if let Some(sd) = &w.scan_dir {
+                s.push_str(&format!("  SetEnv PHP_INI_SCAN_DIR \"{}\"\n", fwd(sd)));
+            }
         }
         s.push_str("</VirtualHost>\n");
     }

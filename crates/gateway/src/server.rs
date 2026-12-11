@@ -64,7 +64,22 @@ pub fn tls_config(ca: Arc<LocalCa>, router: Router) -> Arc<ServerConfig> {
     Arc::new(cfg)
 }
 
+/// One line per request in the activity log: method, path (no query string), status and time.
 async fn handle(req: Request<Incoming>, router: Router, peer: SocketAddr, https_port: u16) -> Result<Response<Body>, hyper::Error> {
+    let started = std::time::Instant::now();
+    let method = req.method().to_string();
+    let path = req.uri().path().to_string();
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).map(|h| h.rsplit_once(':').map(|(a, _)| a).unwrap_or(h).to_ascii_lowercase()).unwrap_or_default();
+    let res = route(req, router, peer, https_port).await;
+    if let Ok(r) = &res {
+        let code = r.status().as_u16();
+        let level = if code >= 500 { "error" } else if code >= 400 { "warn" } else { "info" };
+        rustamp_core::logs::push(level, "gateway", &host, &format!("{method} {path} → {code} ({} ms)", started.elapsed().as_millis()));
+    }
+    res
+}
+
+async fn route(req: Request<Incoming>, router: Router, peer: SocketAddr, https_port: u16) -> Result<Response<Body>, hyper::Error> {
     let host_hdr = req
         .headers()
         .get(header::HOST)

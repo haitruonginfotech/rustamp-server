@@ -1,0 +1,12 @@
+{
+  "name": "rustamp",
+  "owner": { "name": "Hai Truong IT" },
+  "metadata": { "description": "Claude Code plugins for RUSTAMP Server, the local development environment." },
+  "plugins": [
+    {
+      "name": "rustamp",
+      "source": "./plugins/rustamp",
+      "description": "Lets Claude Code read your local MySQL/MariaDB databases and website logs through RUSTAMP Server, without loading huge .sql files into the conversation."
+    }
+  ]
+}

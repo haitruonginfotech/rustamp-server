@@ -183,13 +183,91 @@ async fn php_manager_and_default_site_folder() {
     let (s, v) = api(18100, t, Method::POST, "/api/sites", Some(json!({"domain": "blog", "kind": "php"})), None).await;
     assert_eq!(s, StatusCode::CREATED);
     assert_eq!(v["domain"], "blog.local");
-    assert!(root.join("www").join("blog").join("index.php").is_file());
+    assert!(root.join("www").join("blog").join("website").join("index.php").is_file());
     let (_, st) = api(18100, t, Method::GET, "/api/status", None, None).await;
     assert_eq!(st["sites"][0]["php_dir"], json!(b1));
+    // change the PHP a running site uses
+    let (s, v) = api(18100, t, Method::POST, "/api/sites/blog.local/php", Some(json!({"id": "php-8.4.2-nts"})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, st) = api(18100, t, Method::GET, "/api/status", None, None).await;
+    assert_eq!(st["sites"][0]["php_dir"], json!(b2));
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/blog.local/php", Some(json!({"id": "php-9.9.9"})), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/blog.local/php", Some(json!({"id": "../../x"})), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/nope.local/php", Some(json!({"id": "php-8.2.1-nts"})), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/blog.local/php", Some(json!({"id": "php-8.2.1-nts"})), None).await.0, StatusCode::OK);
+    // favicon: none yet, then a file in the site
+    let (_, v) = api(18100, t, Method::GET, "/api/sites/blog.local/favicon", None, None).await;
+    assert!(v["data"].is_null(), "{v}");
+    std::fs::write(root.join("www").join("blog").join("website").join("favicon.ico"), vec![1u8; 300]).unwrap();
+    let (_, v) = api(18100, t, Method::GET, "/api/sites/blog.local/favicon", None, None).await;
+    assert!(v["data"].as_str().unwrap().starts_with("data:image/x-icon;base64,"), "{v}");
+    // disk usage of a project
+    std::fs::write(root.join("www").join("blog").join("website").join("big.bin"), vec![0u8; 5000]).unwrap();
+    let (s, v) = api(18100, t, Method::GET, "/api/sites/blog.local/usage", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["folder_bytes"].as_u64().unwrap() >= 5000 && v["files"].as_u64().unwrap() >= 2 && v["partial"] == json!(false), "{v}");
+    assert_eq!(api(18100, t, Method::GET, "/api/sites/nope.local/usage", None, None).await.0, StatusCode::NOT_FOUND);
+    // switch a site off and on
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/blog.local/power", Some(json!({"on": false})), None).await.0, StatusCode::OK);
+    let (_, st) = api(18100, t, Method::GET, "/api/status", None, None).await;
+    assert_eq!(st["sites"][0]["stopped"], json!(true));
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/nope.local/power", Some(json!({"on": true})), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/blog.local/power", Some(json!({})), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/blog.local/power", Some(json!({"on": true})), None).await.0, StatusCode::OK);
+    let (_, st) = api(18100, t, Method::GET, "/api/status", None, None).await;
+    assert_eq!(st["sites"][0]["stopped"], json!(false));
+    // activity log: the switch above and the PHP start are recorded, and the filters work
+    let (s, v) = api(18100, t, Method::GET, "/api/logs?site=blog.local&q=switched", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let rows = v["entries"].as_array().unwrap();
+    assert!(rows.iter().any(|e| e["msg"] == "site switched off" && e["source"] == "system"), "{v}");
+    let last = v["last"].as_u64().unwrap();
+    let (_, v) = api(18100, t, Method::GET, &format!("/api/logs?after={last}&site=blog.local&source=nope"), None, None).await;
+    assert!(v["entries"].as_array().unwrap().is_empty());
+    let (s, v) = api(18100, t, Method::GET, "/api/logs/files", None, None).await;
+    assert!(s == StatusCode::OK && v["files"].is_array(), "{v}");
+    assert_eq!(api(18100, t, Method::GET, "/api/logs/file?name=..%2Fcontrol.json", None, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18100, t, Method::POST, "/api/logs/clear", Some(json!({"file": "nope.log"})), None).await.0, StatusCode::NOT_FOUND);
     // static site, default folder
     let (s, _) = api(18100, t, Method::POST, "/api/sites", Some(json!({"domain": "docs", "kind": "static"})), None).await;
     assert_eq!(s, StatusCode::CREATED);
-    assert!(root.join("www").join("docs").join("index.html").is_file());
+    // a static site has no PHP version to change
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/docs.local/php", Some(json!({"id": "php-8.2.1-nts"})), None).await.0, StatusCode::BAD_REQUEST);
+    assert!(root.join("www").join("docs").join("website").join("index.html").is_file());
+    // a folder you point at: empty → gets public/ (when the app asks for it); with files and no public/ → used as it is
+    let empty = root.join("www").join("proj");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (s, _) = api(18100, t, Method::POST, "/api/sites", Some(json!({"domain": "proj", "kind": "static", "root": empty, "public": true})), None).await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert!(empty.join("website").is_dir());
+    let full = root.join("www").join("legacy");
+    std::fs::create_dir_all(&full).unwrap();
+    std::fs::write(full.join("index.html"), "old site").unwrap();
+    let (s, _) = api(18100, t, Method::POST, "/api/sites", Some(json!({"domain": "legacy", "kind": "static", "root": full, "public": true})), None).await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert!(!full.join("public").exists());
+    // removing: plan, folder deletion only inside www, database untouched when not asked
+    let (s, v) = api(18100, t, Method::GET, "/api/sites/blog.local/remove-plan", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["deletable"], true);
+    assert!(v["project"].as_str().unwrap().ends_with("blog"));
+    let (s, v) = api(18100, t, Method::POST, "/api/sites/blog.local/remove", Some(json!({"files": true})), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["removed_files"], true);
+    assert!(!root.join("www").join("blog").exists());
+    let (s, _) = api(18100, t, Method::POST, "/api/sites/docs.local/remove", Some(json!({})), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(root.join("www").join("docs").join("website").join("index.html").is_file());
+    let outside = tmp("outside_site");
+    std::fs::write(outside.join("index.html"), "mine").unwrap();
+    let (s, _) = api(18100, t, Method::POST, "/api/sites", Some(json!({"domain": "outside", "kind": "static", "root": outside})), None).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, v) = api(18100, t, Method::GET, "/api/sites/outside.local/remove-plan", None, None).await;
+    assert_eq!(v["deletable"], false);
+    let (s, _) = api(18100, t, Method::POST, "/api/sites/outside.local/remove", Some(json!({"files": true})), None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(outside.join("index.html").is_file());
+    assert_eq!(api(18100, t, Method::POST, "/api/sites/nope.local/remove", Some(json!({})), None).await.0, StatusCode::NOT_FOUND);
 
     for t in running.tasks { t.abort(); }
 }
@@ -288,6 +366,149 @@ async fn database_server_start_create_stop() {
     assert_eq!(api(18102, t, Method::POST, "/api/db/databases/drop", Some(json!({"name": "blog"})), None).await.0, StatusCode::OK);
     let (_, v) = api(18102, t, Method::GET, "/api/db", None, None).await;
     assert_eq!(v["databases"], json!(["shop_1"]));
+    // MCP: read-only by default, small capped answers, imports stream a file
+    let q = |db: &str, sql: &str| json!({ "database": db, "sql": sql });
+    let (_, v) = api(18102, t, Method::GET, "/api/mcp", None, None).await;
+    assert_eq!(v["write"], false, "{v}");
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT 1 AS one, 'x\ty' AS two")), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["columns"], json!(["one", "two"]));
+    assert_eq!(v["rows"][0][0], "1");
+    for bad in ["CREATE TABLE t (id INT)", "select 1; drop table t", "SELECT 1 INTO OUTFILE '/tmp/rustamp-nope'"] {
+        let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", bad)), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{bad}: {v}");
+    }
+    assert_eq!(api(18102, t, Method::PUT, "/api/mcp", Some(json!({ "rows": 3 })), None).await.0, StatusCode::BAD_REQUEST);
+    let (s, v) = api(18102, t, Method::PUT, "/api/mcp", Some(json!({ "write": true, "rows": 10 })), None).await;
+    assert!(s == StatusCode::OK && v["write"] == true && v["rows"] == 10, "{v}");
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "CREATE TABLE notes (id INT PRIMARY KEY, body TEXT)")), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let values: Vec<String> = (1..=25).map(|i| format!("({i}, '{}')", if i == 1 { "z".repeat(1000) } else { format!("row {i}") })).collect();
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", &format!("INSERT INTO notes VALUES {}", values.join(",")))), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT * FROM notes ORDER BY id")), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["rows"].as_array().unwrap().len(), 10, "{v}");
+    assert_eq!(v["truncated"], true);
+    assert!(v["rows"][0][1].as_str().unwrap().contains("(+700 chars)"), "{v}");
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT COUNT(*) AS n FROM notes")), None).await;
+    assert_eq!(v["rows"][0][0], "25", "{v}");
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT nope FROM notes")), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("nope"), "{v}");
+    // the schema queries `rustamp mcp` sends (list_databases / list_tables / describe_table / find_in_schema) work on a real server
+    for (sql, first) in [
+        ("SELECT s.SCHEMA_NAME AS name, COUNT(t.TABLE_NAME) AS tables, ROUND(COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0) / 1048576, 1) AS size_mb FROM information_schema.SCHEMATA s LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME WHERE s.SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') GROUP BY s.SCHEMA_NAME ORDER BY s.SCHEMA_NAME", "shop_1"),
+        ("SELECT TABLE_NAME AS name, ENGINE AS engine, TABLE_ROWS AS est_rows, ROUND((DATA_LENGTH + INDEX_LENGTH) / 1024) AS size_kb, TABLE_COMMENT AS comment FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'shop_1' AND TABLE_NAME LIKE 'no%' ORDER BY TABLE_NAME", "notes"),
+        ("SELECT COLUMN_NAME AS col, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_KEY AS `key`, COLUMN_DEFAULT AS `default`, EXTRA AS extra, COLUMN_COMMENT AS comment FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'shop_1' AND TABLE_NAME = 'notes' ORDER BY ORDINAL_POSITION", "id"),
+        ("SELECT INDEX_NAME AS `index`, IF(NON_UNIQUE = 0, 'unique', '') AS uniq, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS columns FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = 'shop_1' AND TABLE_NAME = 'notes' GROUP BY INDEX_NAME, NON_UNIQUE ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME", "PRIMARY"),
+        ("SELECT TABLE_NAME AS tbl, COLUMN_NAME AS col, COLUMN_TYPE AS type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'shop_1' AND (TABLE_NAME LIKE '%bod%' OR COLUMN_NAME LIKE '%bod%') ORDER BY TABLE_NAME, ORDINAL_POSITION", "notes"),
+    ] {
+        let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("", sql)), None).await;
+        assert_eq!(s, StatusCode::OK, "{sql}: {v}");
+        assert_eq!(v["rows"][0][0], first, "{sql}: {v}");
+    }
+    let dump = root.join("dump.sql");
+    std::fs::write(&dump, "CREATE TABLE imp (a INT);\nINSERT INTO imp VALUES (1),(2),(3);\n").unwrap();
+    let imp = |db: &str, f: &std::path::Path| json!({ "database": db, "file": f });
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/import", Some(imp("shop_1", &dump)), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT COUNT(*) FROM imp")), None).await;
+    assert_eq!(v["rows"][0][0], "3", "{v}");
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(imp("nope_db", &dump)), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(imp("shop_1", &root.join("missing.sql"))), None).await.0, StatusCode::BAD_REQUEST);
+    // a remote database: here the same server reached over TCP, like a hosting account. Read-only until that connection allows changes.
+    let conn = |write: bool| json!({ "name": "Hosting", "host": "127.0.0.1", "port": 18307, "user": "root", "password": "", "write": write });
+    for bad in [json!({"name": "local", "host": "h", "user": "u"}), json!({"name": "a b", "host": "h", "user": "u"}), json!({"name": "x", "host": "h; rm", "user": "u"}), json!({"name": "x", "host": "h", "user": "u", "port": 0})] {
+        assert_eq!(api(18102, t, Method::POST, "/api/mcp/connections", Some(bad), None).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/connections/test", Some(conn(false)), None).await;
+    assert!(s == StatusCode::OK && v["ok"] == true && v["version"].as_str().unwrap().contains("10."), "{v}");
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/connections", Some(conn(false)), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["connections"][0]["name"], "hosting");
+    assert!(!v.to_string().contains("pass\":"), "{v}");
+    let rq = |sql: &str| json!({ "connection": "hosting", "database": "shop_1", "sql": sql });
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(rq("SELECT COUNT(*) FROM notes")), None).await;
+    assert!(s == StatusCode::OK && v["rows"][0][0] == "25" && v["connection"] == "hosting", "{v}");
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/query", Some(rq("DELETE FROM notes WHERE id = 25")), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/query", Some(json!({"connection": "nope", "sql": "SELECT 1"})), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(json!({"connection": "hosting", "database": "shop_1", "file": dump})), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/connections", Some(conn(true)), None).await.0, StatusCode::OK);
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/query", Some(rq("DELETE FROM notes WHERE id = 25")), None).await.0, StatusCode::OK);
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(rq("SELECT COUNT(*) FROM notes")), None).await;
+    assert_eq!(v["rows"][0][0], "24", "{v}");
+    let dump2 = root.join("dump2.sql");
+    std::fs::write(&dump2, "CREATE TABLE imp2 (a INT);\nINSERT INTO imp2 VALUES (7);\n").unwrap();
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(json!({"connection": "hosting", "database": "shop_1", "file": dump2})), None).await.0, StatusCode::OK);
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(rq("SELECT a FROM imp2")), None).await;
+    assert_eq!(v["rows"][0][0], "7", "{v}");
+    assert_eq!(api(18102, t, Method::DELETE, "/api/mcp/connections/hosting", None, None).await.0, StatusCode::OK);
+    assert_eq!(api(18102, t, Method::DELETE, "/api/mcp/connections/hosting", None, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18102, t, Method::PUT, "/api/mcp", Some(json!({ "write": false })), None).await.0, StatusCode::OK);
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(imp("shop_1", &dump)), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "DELETE FROM notes")), None).await.0, StatusCode::FORBIDDEN);
+    // even a statement the text check lets through cannot write: the session itself is read-only
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT COUNT(*) FROM notes")), None).await;
+    assert!(s == StatusCode::OK && v["rows"][0][0] == "24", "{v}");
+    // per-site backups: <project>/backup/sql/<db>-<stamp>.sql, restore with a safety copy, bad names refused
+    let proj = root.join("www").join("bksite");
+    std::fs::create_dir_all(proj.join("website")).unwrap();
+    std::fs::write(proj.join("website").join("wp-config.php"), "<?php\ndefine( 'DB_NAME', 'shop_1' );\n").unwrap();
+    let (s, v) = api(18102, t, Method::POST, "/api/sites", Some(json!({"domain": "bksite", "kind": "static", "root": proj.join("website")})), None).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let host = v["domain"].as_str().unwrap().to_string();
+    let bk = format!("/api/sites/{host}/backups");
+    let (s, v) = api(18102, t, Method::GET, &bk, None, None).await;
+    assert!(s == StatusCode::OK && v["database"] == "shop_1" && v["files"].as_array().unwrap().is_empty() && v["db_running"] == true, "{v}");
+    let (s, v) = api(18102, t, Method::POST, &bk, None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let name = v["name"].as_str().unwrap().to_string();
+    assert!(name.starts_with("shop_1-") && name.ends_with(".sql") && name.len() == "shop_1-".len() + 14 + 4, "{name}");
+    let dump_text = std::fs::read_to_string(proj.join("backup").join("sql").join(&name)).unwrap();
+    assert!(dump_text.contains("CREATE TABLE `notes`") && dump_text.contains("-- Dump completed"));
+    assert!(proj.join("backup").join(".gitignore").is_file());
+    assert!(!proj.join("backup").join("sql").join(format!("{name}.part")).exists());
+    // damage the data, then restore
+    assert_eq!(api(18102, t, Method::PUT, "/api/mcp", Some(json!({"write": true})), None).await.0, StatusCode::OK);
+    let (s, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "DELETE FROM notes")), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT COUNT(*) FROM notes")), None).await;
+    assert_eq!(v["rows"][0][0], "0", "{v}");
+    let (s, v) = api(18102, t, Method::POST, &format!("{bk}/restore"), Some(json!({"file": name})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["safety"].as_str().unwrap().contains("-before-restore"), "{v}");
+    let (_, v) = api(18102, t, Method::POST, "/api/mcp/query", Some(q("shop_1", "SELECT COUNT(*) FROM notes")), None).await;
+    assert_eq!(v["rows"][0][0], "24", "{v}");
+    assert_eq!(api(18102, t, Method::PUT, "/api/mcp", Some(json!({"write": false})), None).await.0, StatusCode::OK);
+    // refused: path tricks, missing files, an incomplete dump
+    for bad in ["../x.sql", "nope.sql", "a%2Fb.sql"] {
+        assert_eq!(api(18102, t, Method::POST, &format!("{bk}/restore"), Some(json!({"file": bad})), None).await.0, StatusCode::NOT_FOUND, "{bad}");
+    }
+    std::fs::write(proj.join("backup").join("sql").join("cut.sql"), "CREATE TABLE x (a INT);\n").unwrap();
+    assert_eq!(api(18102, t, Method::POST, &format!("{bk}/restore"), Some(json!({"file": "cut.sql"})), None).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, v) = api(18102, t, Method::GET, &bk, None, None).await;
+    assert_eq!(v["files"].as_array().unwrap().len(), 3, "{v}"); // original, before-restore, cut (the mirrored copy comes later)
+    // optional second copy in a folder of the user's choice (a Drive/OneDrive sync folder)
+    let mir = root.join("mirror");
+    std::fs::create_dir_all(&mir).unwrap();
+    assert_eq!(api(18102, t, Method::POST, &format!("{bk}/settings"), Some(json!({"mirror": mir.join("missing"), "enabled": true})), None).await.0, StatusCode::BAD_REQUEST);
+    let (s, v) = api(18102, t, Method::POST, &format!("{bk}/settings"), Some(json!({"mirror": mir, "enabled": true})), None).await;
+    assert!(s == StatusCode::OK && v["mirror_enabled"] == true, "{v}");
+    let (s, v) = api(18102, t, Method::POST, &bk, None, None).await;
+    assert!(s == StatusCode::OK && v["mirror"]["ok"] == true, "{v}");
+    let mname = v["name"].as_str().unwrap().to_string();
+    let site_dir = std::fs::read_dir(&mir).unwrap().next().unwrap().unwrap().path();
+    assert!(site_dir.join(&mname).is_file(), "{site_dir:?}");
+    assert!(std::fs::read_to_string(site_dir.join(&mname)).unwrap().contains("-- Dump completed"));
+    let (_, v) = api(18102, t, Method::GET, &bk, None, None).await;
+    assert!(v["mirror_enabled"] == true && v["mirror"] == mir.to_string_lossy().as_ref(), "{v}");
+    let (s, v) = api(18102, t, Method::POST, &format!("{bk}/sync"), None, None).await;
+    assert!(s == StatusCode::OK && v["copied"] == 1, "{v}"); // only the first backup was missing
+    assert_eq!(api(18102, t, Method::POST, &format!("{bk}/settings"), Some(json!({"mirror": "", "enabled": true})), None).await.0, StatusCode::OK);
+    assert_eq!(api(18102, t, Method::DELETE, &format!("{bk}/{name}"), None, None).await.0, StatusCode::OK);
+    assert_eq!(api(18102, t, Method::DELETE, &format!("{bk}/{name}"), None, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18102, t, Method::DELETE, &format!("{bk}/..%2Fx.sql"), None, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(running.daemon.config().await.db_engine.as_deref(), Some("mariadb/mariadb-10.11.0-linux"));
     // switching engine: refused while running, unknown engines refused, then remembered after a stop
     assert_eq!(api(18102, t, Method::POST, "/api/db/engine", Some(json!({"engine": "mariadb/mariadb-10.11.0-linux"})), None).await.0, StatusCode::CONFLICT);
@@ -340,8 +561,7 @@ async fn wordpress_installs_end_to_end() {
     let (s, v) = api(18103, t, Method::POST, "/api/sites", Some(json!({"domain": "blog", "kind": "php", "php_dir": phpd})), None).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let body = json!({"domain": "blog.local", "admin_user": "boss", "admin_pass": "s3cret-pass", "admin_email": "boss@example.local", "title": "My Blog"});
-    // refused while the database server is down
-    assert_eq!(api(18103, t, Method::POST, "/api/wordpress/install", Some(body.clone()), None).await.0, StatusCode::CONFLICT);
+    // the daemon may already have started the database on its own; starting it again is harmless
     assert_eq!(api(18103, t, Method::POST, "/api/db/start", None, None).await.0, StatusCode::OK);
     // bad input
     assert_eq!(api(18103, t, Method::POST, "/api/wordpress/install", Some(json!({"domain": "blog.local", "admin_user": "a b", "admin_pass": "s3cret-pass"})), None).await.0, StatusCode::BAD_REQUEST);
@@ -359,7 +579,7 @@ async fn wordpress_installs_end_to_end() {
         }
     }
     assert_eq!(state, "done");
-    let site = root.join("www").join("blog");
+    let site = root.join("www").join("blog").join("website");
     assert!(site.join("wp-config.php").is_file() && site.join("wp-admin").is_dir() && !site.join(".rustamp-install.php").exists());
     // random 2-3 letter table prefix, not the default wp_
     let cfgtxt = std::fs::read_to_string(site.join("wp-config.php")).unwrap();
@@ -434,6 +654,18 @@ async fn app_site_runs_python_and_laravel_root() {
     let lsite = running.daemon.config().await.site("lv.local").cloned().unwrap();
     let rustamp_core::SiteKind::Php { root: r, .. } = lsite.kind else { panic!() };
     assert_eq!(r, lv.join("public"));
+    // Laravel in <project>/website: pointing at the project folder serves website/public
+    let lw = tmp("laravel2");
+    std::fs::create_dir_all(lw.join("website").join("public")).unwrap();
+    std::fs::write(lw.join("website").join("artisan"), "").unwrap();
+    std::fs::write(lw.join("website").join("public").join("index.php"), "<?php").unwrap();
+    let (s, v) = api(18104, t, Method::POST, "/api/sites", Some(json!({"domain": "lw", "kind": "php", "root": lw, "php_dir": phpd})), None).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let wsite = running.daemon.config().await.site("lw.local").cloned().unwrap();
+    let rustamp_core::SiteKind::Php { root: r, .. } = wsite.kind else { panic!() };
+    assert_eq!(r, lw.join("website").join("public"));
+    let (_, v) = api(18104, t, Method::GET, "/api/status", None, None).await;
+    assert!(v["sites"].as_array().unwrap().iter().any(|x| x["domain"] == "lw.local" && x["app"] == "php" || x["domain"] == "lw.local" && x["app"] == "laravel"));
     // removing the site stops the app
     assert_eq!(api(18104, t, Method::DELETE, "/api/sites/py.local", None, None).await.0, StatusCode::OK);
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -726,7 +958,7 @@ async fn tool_update_and_rollback() {
     std::fs::create_dir_all(&phpd).unwrap();
     std::os::unix::fs::symlink("/usr/bin/php-cgi", phpd.join("php-cgi")).unwrap();
     std::fs::write(phpd.join("php.ini"), "extension=mysqli\nextension=mbstring\nextension=session\n").unwrap();
-    let cfg = Config { http_port: 18091, https_port: 18454, control_port: 18109, db_port: 18312, data_root: Some(root.clone()), ..Config::default() };
+    let cfg = Config { http_port: 18094, https_port: 18459, control_port: 18109, db_port: 18312, data_root: Some(root.clone()), ..Config::default() };
     rustamp_core::save(&dir, &cfg).unwrap();
     let running = rustamp_daemon::start(&dir).await.unwrap();
     let t = running.daemon.token.clone();
@@ -841,4 +1073,442 @@ async fn database_autostarts_and_moves_off_a_busy_port() {
     let _ = api(18111, t, Method::POST, "/api/db/stop", None, None).await;
     drop(busy);
     for t in running.tasks { t.abort(); }
+}
+
+/// Front-page preview. Needs a real browser: run with RUSTAMP_BROWSER=/path/to/chrome (skipped otherwise).
+#[tokio::test]
+async fn site_screenshot_is_taken_and_served() {
+    if std::env::var("RUSTAMP_BROWSER").is_err() {
+        eprintln!("skipped: set RUSTAMP_BROWSER to a Chrome/Edge binary");
+        return;
+    }
+    let dir = tmp("data9");
+    let root = tmp("root9");
+    let cfg = Config { http_port: 18094, https_port: 18459, control_port: 18112, data_root: Some(root.clone()), ..Config::default() };
+    rustamp_core::save(&dir, &cfg).unwrap();
+    let running = rustamp_daemon::start(&dir).await.unwrap();
+    let t = running.daemon.token.clone();
+    let t = t.as_str();
+    let site = root.join("www").join("shot");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "<h1 style='font:48px sans-serif;color:#c00'>Hello preview</h1>").unwrap();
+    assert_eq!(api(18112, t, Method::POST, "/api/sites", Some(json!({"domain": "shot", "kind": "static", "root": site})), None).await.0, StatusCode::CREATED);
+    assert_eq!(api(18112, t, Method::GET, "/api/sites/nope.local/screenshot", None, None).await.0, StatusCode::NOT_FOUND);
+    let (s, v) = api(18112, t, Method::GET, "/api/sites/shot.local/screenshot", None, None).await;
+    assert_eq!((s, &v["exists"]), (StatusCode::OK, &json!(false)));
+    let (s, v) = api(18112, t, Method::POST, "/api/sites/shot.local/screenshot", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["exists"], json!(true));
+    assert!(v["data"].as_str().unwrap().starts_with("data:image/png;base64,iVBOR"));
+    assert!(dir.join("screenshots").join("shot.local.png").is_file());
+    let (_, v) = api(18112, t, Method::GET, "/api/sites/shot.local/screenshot", None, None).await;
+    assert_eq!(v["exists"], json!(true));
+}
+
+/// Real Laravel (Composer) and OpenCart installs on a real MariaDB. Needs internet: RUSTAMP_TEST_NET=1.
+#[tokio::test]
+async fn laravel_and_opencart_install_end_to_end() {
+    let sbin = std::path::Path::new("/usr/sbin/mariadbd");
+    if std::env::var("RUSTAMP_TEST_NET").is_err() || !sbin.is_file() || !std::path::Path::new("/usr/bin/php").is_file() {
+        eprintln!("skipped: needs RUSTAMP_TEST_NET=1, mariadbd and php");
+        return;
+    }
+    let dir = tmp("data12");
+    let root = tmp("root12");
+    fake_mariadb(&root.join("bin").join("mariadb").join("mariadb-10.11.0-linux"), sbin);
+    let phpd = root.join("bin").join("php").join("php-8.3.6-linux");
+    std::fs::create_dir_all(&phpd).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/php", phpd.join("php")).unwrap();
+    let cfg = Config { http_port: 18095, https_port: 18460, control_port: 18113, db_port: 18313, data_root: Some(root.clone()), ..Config::default() };
+    rustamp_core::save(&dir, &cfg).unwrap();
+    let running = rustamp_daemon::start(&dir).await.unwrap();
+    let t = running.daemon.token.clone();
+    let t = t.as_str();
+    assert_eq!(api(18113, t, Method::POST, "/api/db/start", None, None).await.0, StatusCode::OK);
+    for (app, name) in [("laravel", "shop1"), ("opencart", "shop2")] {
+        let (s, v) = api(18113, t, Method::POST, "/api/sites", Some(json!({"domain": name, "kind": "php", "php_dir": phpd, "public": true})), None).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let project = root.join("www").join(name);
+        assert!(project.join("website").join("index.php").is_file(), "{app}: placeholder lives in <project>/website");
+        let body = json!({"app": app, "domain": format!("{name}.local"), "admin_user": "boss", "admin_pass": "s3cret-pass", "admin_email": "boss@example.local"});
+        let (s, v) = api(18113, t, Method::POST, "/api/apps/install", Some(body), None).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+        let mut state = String::new();
+        let mut last = json!(null);
+        for _ in 0..900 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let (_, v) = api(18113, t, Method::GET, "/api/apps/jobs", None, None).await;
+            last = v["jobs"].as_array().unwrap().iter().find(|j| j["id"] == format!("app:{app}:{name}.local")).cloned().unwrap_or(json!(null));
+            state = last["state"].as_str().unwrap_or("").to_string();
+            if state == "done" || state == "error" { break; }
+        }
+        if app == "laravel" && state == "error" && last["error"].as_str().unwrap_or("").contains("Failed to download") {
+            eprintln!("laravel: Composer ran but cannot download from GitHub here; skipped");
+            continue;
+        }
+        assert_eq!(state, "done", "{app}: {last}");
+        let c = running.daemon.config().await;
+        let rustamp_core::SiteKind::Php { root: r, .. } = c.site(&format!("{name}.local")).cloned().unwrap().kind else { panic!() };
+        if app == "laravel" {
+            assert_eq!(r, project.join("website").join("public"));
+            assert!(project.join("website").join("artisan").is_file());
+            assert!(std::fs::read_to_string(project.join("website").join(".env")).unwrap().contains("DB_DATABASE=laravel_shop1"));
+        } else {
+            assert_eq!(r, project.join("website"));
+            assert!(project.join("website").join("config.php").metadata().unwrap().len() > 50);
+            assert!(!project.join("website").join("install").exists());
+        }
+        let (_, st) = api(18113, t, Method::GET, "/api/status", None, None).await;
+        assert!(st["sites"].as_array().unwrap().iter().any(|x| x["domain"] == format!("{name}.local") && x["app"] == app), "{st}");
+    }
+}
+
+/// Per-site cron jobs: shell, PHP CLI and URL jobs run by hand and by the schedule, results stored, validation, cleanup.
+#[tokio::test]
+async fn cron_jobs_run_by_hand_and_by_schedule() {
+    let dir = tmp("data14");
+    let root = tmp("root14");
+    let cfg = Config { http_port: 18096, https_port: 18461, control_port: 18114, data_root: Some(root.clone()), ..Config::default() };
+    rustamp_core::save(&dir, &cfg).unwrap();
+    let running = rustamp_daemon::start(&dir).await.unwrap();
+    let t = running.daemon.token.clone();
+    let t = t.as_str();
+    let site = root.join("www").join("cr");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "hello cron").unwrap();
+    std::fs::write(site.join("job.php"), "<?php echo 'php-ok:' . getcwd();").unwrap();
+    assert_eq!(api(18114, t, Method::POST, "/api/sites", Some(json!({"domain": "cr", "kind": "static", "root": site})), None).await.0, StatusCode::CREATED);
+    let add = |v: Value| async move { api(18114, t, Method::POST, "/api/cron", Some(v), None).await };
+
+    // validation
+    for bad in [
+        json!({"domain": "nope.local", "kind": "shell", "command": "echo hi", "schedule": "* * * * *"}),
+        json!({"domain": "cr.local", "kind": "shell", "command": "", "schedule": "* * * * *"}),
+        json!({"domain": "cr.local", "kind": "shell", "command": "echo hi", "schedule": "61 * * * *"}),
+        json!({"domain": "cr.local", "kind": "shell", "command": "echo hi", "schedule": "* * * *"}),
+        json!({"domain": "cr.local", "kind": "php", "command": "job.php", "schedule": "* * * * *"}),
+        json!({"domain": "cr.local", "kind": "url", "command": "wp-cron.php", "schedule": "* * * * *"}),
+        json!({"domain": "cr.local", "kind": "shell", "command": "echo a\necho b", "schedule": "* * * * *"}),
+        json!({"domain": "cr.local", "kind": "shell", "command": "echo hi", "schedule": "* * * * *", "timeout": 0}),
+        json!({"domain": "cr.local", "kind": "other", "command": "x", "schedule": "* * * * *"}),
+    ] {
+        let (s, v) = add(bad.clone()).await;
+        assert!(s == StatusCode::BAD_REQUEST || s == StatusCode::NOT_FOUND, "{bad} -> {s} {v}");
+    }
+
+    // by hand: a good job, a failing one, a slow one, a URL one
+    let (s, v) = add(json!({"domain": "cr.local", "name": "hello", "kind": "shell", "command": "echo hello-cron && pwd", "schedule": "@daily"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let ok_id = v["id"].as_str().unwrap().to_string();
+    let (s, v) = api(18114, t, Method::POST, &format!("/api/cron/{ok_id}/run"), None, None).await;
+    assert!(s == StatusCode::OK && v["ok"] == true && v["code"] == 0, "{v}");
+    let out = v["output"].as_str().unwrap();
+    assert!(out.contains("hello-cron") && out.contains("cr"), "runs in the site folder: {out}");
+
+    let (_, v) = add(json!({"domain": "cr.local", "kind": "shell", "command": "echo oops >&2; exit 3", "schedule": "0 3 * * *"})).await;
+    let bad_id = v["id"].as_str().unwrap().to_string();
+    let (_, v) = api(18114, t, Method::POST, &format!("/api/cron/{bad_id}/run"), None, None).await;
+    assert!(v["ok"] == false && v["code"] == 3 && v["output"].as_str().unwrap().contains("oops"), "{v}");
+
+    let (_, v) = add(json!({"domain": "cr.local", "kind": "shell", "command": "sleep 20", "schedule": "0 4 * * *", "timeout": 1})).await;
+    let slow_id = v["id"].as_str().unwrap().to_string();
+    let started = std::time::Instant::now();
+    let (_, v) = api(18114, t, Method::POST, &format!("/api/cron/{slow_id}/run"), None, None).await;
+    assert!(v["ok"] == false && v["output"].as_str().unwrap().contains("timeout") && started.elapsed().as_secs() < 10, "{v}");
+
+    let (_, v) = add(json!({"domain": "cr.local", "kind": "url", "command": "/index.html", "schedule": "*/10 * * * *"})).await;
+    let url_id = v["id"].as_str().unwrap().to_string();
+    let (_, v) = api(18114, t, Method::POST, &format!("/api/cron/{url_id}/run"), None, None).await;
+    assert!(v["ok"] == true && v["code"] == 200 && v["output"].as_str().unwrap().contains("hello cron"), "{v}");
+    let (_, v) = add(json!({"domain": "cr.local", "kind": "url", "command": "/missing-page", "schedule": "*/10 * * * *"})).await;
+    let miss_id = v["id"].as_str().unwrap().to_string();
+    let (_, v) = api(18114, t, Method::POST, &format!("/api/cron/{miss_id}/run"), None, None).await;
+    assert!(v["ok"] == false && v["code"] == 404, "{v}");
+
+    // the list keeps the last result of every job
+    let (_, v) = api(18114, t, Method::GET, "/api/cron", None, None).await;
+    let jobs = v["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 5, "{v}");
+    let hello = jobs.iter().find(|j| j["id"] == ok_id.as_str()).unwrap();
+    assert!(hello["last"]["ok"] == true && hello["running"] == false && hello["site_stopped"] == false, "{hello}");
+    assert!(v["sites"].as_array().unwrap().iter().any(|s| s["domain"] == "cr.local" && s["kind"] == "static"));
+
+    // edit and switch off
+    let (s, v) = api(18114, t, Method::PUT, &format!("/api/cron/{ok_id}"), Some(json!({"enabled": false, "schedule": "*/15 * * * *", "name": "renamed"})), None).await;
+    assert!(s == StatusCode::OK && v["enabled"] == false && v["schedule"] == "*/15 * * * *" && v["name"] == "renamed", "{v}");
+    assert_eq!(api(18114, t, Method::PUT, &format!("/api/cron/{ok_id}"), Some(json!({"schedule": "nonsense"})), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api(18114, t, Method::PUT, "/api/cron/zzzz", Some(json!({"enabled": true})), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18114, t, Method::POST, "/api/cron/zzzz/run", None, None).await.0, StatusCode::NOT_FOUND);
+
+    // PHP jobs use the site's own PHP CLI, in the site folder
+    if std::path::Path::new("/usr/bin/php").is_file() {
+        let phpd = root.join("bin").join("php").join("php-8.3.6-linux");
+        std::fs::create_dir_all(&phpd).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/php", phpd.join("php")).unwrap();
+        std::fs::write(phpd.join("php-cgi"), "").unwrap();
+        let psite = root.join("www").join("pp");
+        std::fs::create_dir_all(&psite).unwrap();
+        std::fs::write(psite.join("job.php"), "<?php echo 'php-ok:' . basename(getcwd()) . ':' . ($argv[1] ?? '');").unwrap();
+        let (s, v) = api(18114, t, Method::POST, "/api/sites", Some(json!({"domain": "pp", "kind": "php", "php_dir": phpd, "root": psite})), None).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let (s, v) = add(json!({"domain": "pp.local", "kind": "php", "command": "job.php \"two words\"", "schedule": "0 5 * * *"})).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let pid = v["id"].as_str().unwrap().to_string();
+        let (_, v) = api(18114, t, Method::POST, &format!("/api/cron/{pid}/run"), None, None).await;
+        assert!(v["ok"] == true && v["output"].as_str().unwrap().contains("php-ok:pp:two words"), "{v}");
+    }
+
+    // the clock: a job due every minute is started by the scheduler on its own
+    let marker = root.join("scheduled.txt");
+    let (s, v) = add(json!({"domain": "cr.local", "name": "tick", "kind": "shell", "command": format!("echo ticked > \"{}\"", marker.display()), "schedule": "* * * * *"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let tick_id = v["id"].as_str().unwrap().to_string();
+    for _ in 0..80 {
+        if marker.is_file() { break; }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert!(marker.is_file(), "the scheduler did not run the job");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (_, v) = api(18114, t, Method::GET, "/api/cron", None, None).await;
+    let tick = v["jobs"].as_array().unwrap().iter().find(|j| j["id"] == tick_id.as_str()).unwrap().clone();
+    assert!(tick["last"]["ok"] == true, "{tick}");
+    // the switched-off job did not run on its own and stays as it was
+    assert!(v["jobs"].as_array().unwrap().iter().find(|j| j["id"] == ok_id.as_str()).unwrap()["enabled"] == false);
+
+    // a stopped site runs nothing
+    assert_eq!(api(18114, t, Method::POST, "/api/sites/cr.local/power", Some(json!({"on": false})), None).await.0, StatusCode::OK);
+    let (s, _) = api(18114, t, Method::POST, &format!("/api/cron/{url_id}/run"), None, None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (_, v) = api(18114, t, Method::GET, "/api/cron", None, None).await;
+    assert!(v["jobs"].as_array().unwrap().iter().find(|j| j["id"] == url_id.as_str()).unwrap()["site_stopped"] == true);
+
+    // delete one job; removing the site takes its jobs along
+    assert_eq!(api(18114, t, Method::DELETE, &format!("/api/cron/{miss_id}"), None, None).await.0, StatusCode::OK);
+    assert_eq!(api(18114, t, Method::DELETE, &format!("/api/cron/{miss_id}"), None, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(18114, t, Method::DELETE, "/api/sites/cr.local", None, None).await.0, StatusCode::OK);
+    let (_, v) = api(18114, t, Method::GET, "/api/cron", None, None).await;
+    assert!(v["jobs"].as_array().unwrap().iter().all(|j| j["domain"] != "cr.local"), "{v}");
+    for tk in running.tasks { tk.abort(); }
+}
+
+/// A throw-away SMTP server that records every RCPT TO it is given.
+async fn smtp_sink(port: u16) -> Arc<std::sync::Mutex<Vec<String>>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let l = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let g = got.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = l.accept().await else { continue };
+            let g = g.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = s.into_split();
+                let mut r = BufReader::new(r);
+                let _ = w.write_all(b"220 sink ready\r\n").await;
+                let mut data = false;
+                let mut l = String::new();
+                loop {
+                    l.clear();
+                    if r.read_line(&mut l).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let u = l.trim_end().to_ascii_uppercase();
+                    if data {
+                        if u == "." {
+                            data = false;
+                            let _ = w.write_all(b"250 queued\r\n").await;
+                        }
+                        continue;
+                    }
+                    let reply: &[u8] = if u.starts_with("EHLO") || u.starts_with("HELO") {
+                        b"250 sink\r\n"
+                    } else if u.starts_with("RCPT TO:") {
+                        let a = l.trim_end()[8..].trim().trim_matches(|c| c == '<' || c == '>').to_string();
+                        g.lock().unwrap().push(a.to_ascii_lowercase());
+                        b"250 ok\r\n"
+                    } else if u == "DATA" {
+                        data = true;
+                        b"354 go\r\n"
+                    } else if u == "QUIT" {
+                        let _ = w.write_all(b"221 bye\r\n").await;
+                        break;
+                    } else {
+                        b"250 ok\r\n"
+                    };
+                    let _ = w.write_all(reply).await;
+                }
+            });
+        }
+    });
+    got
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_is_caught_and_passed_on_only_when_asked() {
+    // Needs the real Mailpit binary: MAILPIT_BIN=/path/to/mailpit cargo test ... (skipped otherwise).
+    let Some(bin) = std::env::var_os("MAILPIT_BIN").map(PathBuf::from).filter(|p| p.is_file()) else {
+        eprintln!("MAILPIT_BIN not set: skipping the Mailpit test");
+        return;
+    };
+    let dir = tmp("data15");
+    let root = tmp("root15");
+    let cfg = Config { http_port: 18097, https_port: 18462, control_port: 18115, data_root: Some(root.clone()), ..Config::default() };
+    rustamp_core::save(&dir, &cfg).unwrap();
+    let running = rustamp_daemon::start(&dir).await.unwrap();
+    let t = running.daemon.token.clone();
+    let t = t.as_str();
+    let call = |m: Method, p: &'static str, b: Option<Value>| async move { api(18115, t, m, p, b, None).await };
+
+    let (s, v) = call(Method::GET, "/api/mail", None).await;
+    assert!(s == StatusCode::OK && v["installed"] == false && v["running"] == false && v["enabled"] == false, "{v}");
+    assert_eq!(call(Method::POST, "/api/mail/start", None).await.0, StatusCode::CONFLICT, "not installed yet");
+    assert_eq!(call(Method::POST, "/api/mail/install", None).await.0, StatusCode::NOT_IMPLEMENTED, "download is Windows only");
+
+    let dest = root.join("bin").join("mailpit").join("v1.34.1");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::copy(&bin, dest.join("mailpit")).unwrap();
+    for bad in [json!({"smtp_port": 80}), json!({"ui_port": 99999}), json!({"smtp_port": 18126, "ui_port": 18126}), json!({"smtp_port": 18125, "ui_port": 18127})] {
+        assert_eq!(call(Method::PUT, "/api/mail/settings", Some(bad)).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"smtp_port": 18125, "ui_port": 18128}))).await.0, StatusCode::OK);
+
+    // the installed version is known; asking GitHub answers with a version or an error, and never breaks the page
+    let (s, v) = call(Method::POST, "/api/mail/check", None).await;
+    assert!(s == StatusCode::OK && v["version"] == "1.34.1" && v["versions"] == json!(["1.34.1"]) && v["latest"].is_object(), "{v}");
+    assert_eq!(call(Method::POST, "/api/mail/update", None).await.0, StatusCode::NOT_IMPLEMENTED, "download is Windows only");
+
+    // 1) catch only
+    let (s, v) = call(Method::POST, "/api/mail/start", None).await;
+    assert!(s == StatusCode::OK && v["running"] == true && v["installed"] == true && v["smtp_port"] == 18125, "{v}");
+    let (s, v) = call(Method::POST, "/api/mail/test", Some(json!({"to": "me@shop.test"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(call(Method::POST, "/api/mail/test", Some(json!({"to": "not an address"}))).await.0, StatusCode::BAD_REQUEST);
+    let (_, v) = call(Method::GET, "/api/mail", None).await;
+    assert_eq!(v["total"], 1, "the test mail sits in the inbox: {v}");
+    assert_eq!(v["relay"]["mode"], "off");
+
+    // 2) relay rules are validated, and the password never comes back
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"mode": "matching", "host": "127.0.0.1", "port": 18130, "security": "none", "auth": "none", "only": ""}}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"mode": "all", "host": ""}}))).await.0, StatusCode::BAD_REQUEST);
+    let sink = smtp_sink(18130).await;
+    let (s, v) = call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"mode": "matching", "host": "127.0.0.1", "port": 18130, "security": "none", "auth": "none", "user": "", "pass": "s3cret", "only": "me@shop.test, example.com"}}))).await;
+    assert!(s == StatusCode::OK && v["running"] == true && v["relay"]["mode"] == "matching" && !v.to_string().contains("s3cret"), "{v}");
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"mode": "off"}}))).await.0, StatusCode::OK);
+    let saved = std::fs::read_to_string(dir.join("mail.json")).unwrap();
+    assert!(!saved.contains("s3cret") || saved.contains("hex:"), "password is sealed on disk");
+
+    // "Test connection": the saved account is tried without sending anything, and every step lands in the Logs
+    let (st, t) = call(Method::POST, "/api/mail/relay-test", None).await;
+    assert!(st == StatusCode::OK && t["ok"] == true && t["steps"][0]["id"] == "connect" && !t.to_string().contains("s3cret"), "{t}");
+    let (_, status) = call(Method::GET, "/api/mail", None).await;
+    assert_eq!(status["relay_test"]["ok"], true, "{status}");
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"port": 18131}}))).await.0, StatusCode::OK);
+    let (_, status) = call(Method::GET, "/api/mail", None).await;
+    assert!(status["relay_test"].is_null(), "an old result is dropped when the account changes: {status}");
+    let (st, t) = call(Method::POST, "/api/mail/relay-test", None).await;
+    assert!(st == StatusCode::OK && t["ok"] == false && t["steps"][0]["id"] == "connect" && t["steps"][0]["ok"] == false && !t["hint"].as_str().unwrap_or("").is_empty(), "{t}");
+    let (_, logs) = call(Method::GET, "/api/logs?source=mail&level=error&limit=50", None).await;
+    let text = logs["entries"].as_array().unwrap().iter().map(|e| e["msg"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("SMTP test") && text.contains("not working"), "failed steps are in the log: {text}");
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"port": 18130}}))).await.0, StatusCode::OK);
+
+    // the "test mail" button goes through the door of the chosen mode: matching = listed recipients only
+    for to in ["me@shop.test", "buyer@elsewhere.org", "ann@example.com"] {
+        assert_eq!(call(Method::POST, "/api/mail/test", Some(json!({"to": to, "mode": "matching"}))).await.0, StatusCode::OK);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let mut out = sink.lock().unwrap().clone();
+    out.sort();
+    assert_eq!(out, vec!["ann@example.com".to_string(), "me@shop.test".to_string()], "only the listed recipients were passed on");
+
+    // all: everything leaves
+    sink.lock().unwrap().clear();
+    assert_eq!(call(Method::POST, "/api/mail/test", Some(json!({"to": "buyer@elsewhere.org", "mode": "all"}))).await.0, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(sink.lock().unwrap().clone(), vec!["buyer@elsewhere.org".to_string()]);
+
+    // off (the default test): nothing leaves
+    sink.lock().unwrap().clear();
+    assert_eq!(call(Method::POST, "/api/mail/test", Some(json!({"to": "buyer@elsewhere.org"}))).await.0, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    assert!(sink.lock().unwrap().is_empty());
+    assert_eq!(call(Method::POST, "/api/mail/test", Some(json!({"to": "a@b.co", "mode": "bogus"}))).await.0, StatusCode::BAD_REQUEST);
+
+    // the three SMTP ports must stay clear of the web port, and the default can only be "matching"/"all" with something to send through
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"ui_port": 18126}))).await.0, StatusCode::BAD_REQUEST);
+
+    // per site: a PHP site follows the default until it picks its own mode
+    if std::path::Path::new("/usr/bin/php-cgi").is_file() {
+        let phpd = root.join("bin").join("php").join("php-8.3.6-linux");
+        std::fs::create_dir_all(&phpd).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/php-cgi", phpd.join("php-cgi")).unwrap();
+        std::fs::write(phpd.join("php.ini"), "").unwrap();
+        let www = root.join("www").join("shop");
+        std::fs::create_dir_all(&www).unwrap();
+        std::fs::write(www.join("port.php"), "<?php echo ini_get('smtp_port');").unwrap();
+        std::fs::write(www.join("mail.php"), "<?php echo mail($_GET['to'], 'Order', 'Thanks', 'From: shop@shop.local') ? 'sent' : 'failed';").unwrap();
+        let (s, v) = call(Method::POST, "/api/sites", Some(json!({"domain": "shop", "kind": "php", "root": www, "php_dir": phpd}))).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let ca = running.daemon.ca_pem().to_string();
+        let get = |p: &'static str| {
+            let ca = ca.clone();
+            async move { https_get(18462, &ca, "shop.local", p).await.1 }
+        };
+        let site_mail = |mode: &'static str| async move { call(Method::POST, "/api/sites/shop.local/mail", Some(json!({"mode": mode}))).await };
+        let inbox = || async { call(Method::GET, "/api/mail", None).await.1["total"].as_u64().unwrap() };
+
+        // default = off here, so a new site's PHP talks to Mailpit's own port
+        assert_eq!(get("/port.php").await, "18125");
+        let (_, v) = call(Method::GET, "/api/status", None).await;
+        assert!(v["sites"].as_array().unwrap().iter().any(|x| x["domain"] == "shop.local" && x["mail"].is_null()), "{v}");
+
+        // the default moves to "matching": the site follows it without being touched
+        assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"mode": "matching"}}))).await.0, StatusCode::OK);
+        assert_eq!(get("/port.php").await, "18126");
+        let before = inbox().await;
+        sink.lock().unwrap().clear();
+        assert_eq!(get("/mail.php?to=buyer@elsewhere.org").await, "sent");
+        assert_eq!(get("/mail.php?to=ann@example.com").await, "sent");
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(sink.lock().unwrap().clone(), vec!["ann@example.com".to_string()], "matching: only the listed domain left");
+        assert_eq!(inbox().await, before + 2, "both mails are in the inbox");
+
+        // this site needs everything to leave, whatever the default says
+        assert_eq!(site_mail("all").await.0, StatusCode::OK);
+        assert_eq!(get("/port.php").await, "18127");
+        sink.lock().unwrap().clear();
+        assert_eq!(get("/mail.php?to=buyer@elsewhere.org").await, "sent");
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(sink.lock().unwrap().clone(), vec!["buyer@elsewhere.org".to_string()]);
+
+        // or nothing at all
+        assert_eq!(site_mail("off").await.0, StatusCode::OK);
+        assert_eq!(get("/port.php").await, "18125");
+        sink.lock().unwrap().clear();
+        assert_eq!(get("/mail.php?to=ann@example.com").await, "sent");
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        assert!(sink.lock().unwrap().is_empty());
+
+        assert_eq!(site_mail("default").await.0, StatusCode::OK);
+        assert_eq!(get("/port.php").await, "18126", "back to following the default");
+        assert_eq!(site_mail("sometimes").await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(Method::POST, "/api/sites/nope.local/mail", Some(json!({"mode": "off"}))).await.0, StatusCode::NOT_FOUND);
+
+        // switching Mail off hands the PHP back to its php.ini
+        assert_eq!(call(Method::POST, "/api/mail/stop", None).await.0, StatusCode::OK);
+        assert_ne!(get("/port.php").await, "18126");
+        assert_eq!(call(Method::POST, "/api/mail/start", None).await.0, StatusCode::OK);
+        assert_eq!(get("/port.php").await, "18126");
+    }
+    // nothing to send through: a site cannot be told to pass mail on
+    assert_eq!(call(Method::PUT, "/api/mail/settings", Some(json!({"relay": {"mode": "off", "host": "", "auth": "none"}}))).await.0, StatusCode::OK);
+    assert_eq!(call(Method::POST, "/api/sites/nope.local/mail", Some(json!({"mode": "all"}))).await.0, StatusCode::BAD_REQUEST);
+    let (s, v) = call(Method::DELETE, "/api/mail/messages", None).await;
+    assert!(s == StatusCode::OK && v["total"] == 0, "{v}");
+
+    // stop frees the ports and is remembered
+    let (s, v) = call(Method::POST, "/api/mail/stop", None).await;
+    assert!(s == StatusCode::OK && v["running"] == false && v["enabled"] == false, "{v}");
+    assert!([18125, 18126, 18127, 18128].iter().all(|p| std::net::TcpStream::connect(("127.0.0.1", *p)).is_err()), "every mail port is free again");
+    for tk in running.tasks { tk.abort(); }
 }

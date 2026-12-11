@@ -13,6 +13,9 @@ use tokio::net::TcpListener;
 
 use crate::{Daemon, apps, doctor, php, phpman, stack, wpman};
 
+/// One headless browser at a time: previews are heavy and several at once would only slow each other down.
+static SHOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 type Resp = Response<Full<Bytes>>;
 
 fn json_resp(status: StatusCode, v: serde_json::Value) -> Resp {
@@ -21,6 +24,13 @@ fn json_resp(status: StatusCode, v: serde_json::Value) -> Resp {
     r.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
     r.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     r
+}
+
+fn mcp_reply(r: Result<serde_json::Value, (StatusCode, String)>) -> Resp {
+    match r {
+        Ok(v) => json_resp(StatusCode::OK, v),
+        Err((s, m)) => err(s, m),
+    }
 }
 
 fn err(status: StatusCode, msg: impl ToString) -> Resp {
@@ -51,6 +61,8 @@ struct AddSite {
     port: Option<u16>,
     runtime: Option<String>,
     cmd: Option<String>,
+    /// New project: serve from `<folder>/public` (created when the folder is empty), so the project folder can hold other things.
+    public: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +94,9 @@ struct SiteView {
     php_dir: Option<PathBuf>,
     port: Option<u16>,
     server: Option<String>,
+    stopped: bool,
+    /// Mail mode chosen for this site (`off` | `matching` | `all`); None = follows the Mail page.
+    mail: Option<String>,
     /// What the folder holds, so the UI can show the right icon: wordpress | laravel | nodejs | python | php | static | proxy.
     app: &'static str,
     /// The site's database when its config names one (wp-config.php DB_NAME, Laravel .env DB_DATABASE).
@@ -90,11 +105,176 @@ struct SiteView {
     error: Option<String>,
 }
 
+/// Name of the folder a new project's source goes into: `<project>\\website`.
+const SRC_DIR: &str = "website";
+
+/// The folder a PHP / static project is served from. A project made by RUSTAMP keeps its source in `website/` (Laravel is served
+/// from `website/public`); older projects used `public/`. A fresh `website/` is created for an empty project folder when `create` is set.
+fn serve_dir(project: PathBuf, create: bool) -> PathBuf {
+    // dot-entries (.git, .downloads, .DS_Store...) do not make a project folder "used"
+    let is_empty = |p: &std::path::Path| std::fs::read_dir(p).map(|i| i.flatten().all(|e| e.file_name().to_string_lossy().starts_with('.'))).unwrap_or(false);
+    for name in [SRC_DIR, "public"] {
+        let dir = project.join(name);
+        if !dir.is_dir() {
+            continue;
+        }
+        if dir.join("artisan").is_file() && dir.join("public").join("index.php").is_file() {
+            return dir.join("public");
+        }
+        let front = dir.join("index.php").is_file() || dir.join("index.html").is_file() || dir.join("wp-config.php").is_file() || project.join("artisan").is_file();
+        if front || (create && is_empty(&dir)) {
+            return dir;
+        }
+    }
+    if create && (!project.exists() || is_empty(&project)) && std::fs::create_dir_all(project.join(SRC_DIR)).is_ok() {
+        return project.join(SRC_DIR);
+    }
+    project
+}
+
+/// The project folder a document root belongs to: `<project>/website`, `<project>/website/public` and `<project>/public` all map to `<project>`.
+fn project_of(root: &std::path::Path) -> PathBuf {
+    let up = |p: &std::path::Path| p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| p.to_path_buf());
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let mut p = root.to_path_buf();
+    if name(&p) == "public" && p.parent().map(|q| q.join("artisan").is_file()).unwrap_or(false) {
+        p = up(&p);
+    }
+    if name(&p) == SRC_DIR || name(&p) == "public" {
+        p = up(&p);
+    }
+    p
+}
+
+/// Total size of a folder in bytes, the number of files, and whether it stopped early (entry or time limit). Symlinks are not followed.
+fn dir_size(root: &std::path::Path, max_entries: u64, max_time: std::time::Duration) -> (u64, u64, bool) {
+    let start = std::time::Instant::now();
+    let (mut bytes, mut files, mut seen) = (0u64, 0u64, 0u64);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > max_entries || (seen % 2048 == 0 && start.elapsed() > max_time) {
+                return (bytes, files, true);
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if let Ok(m) = e.metadata() {
+                bytes += m.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files, false)
+}
+
+/// A site's favicon as a `data:` URI (at most 300 KB), looked up inside its own folder only.
+fn find_favicon(root: &std::path::Path, wp_icon: Option<&str>) -> Option<String> {
+    let mime = |p: &std::path::Path| match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("ico") => Some("image/x-icon"),
+        Some("png") => Some("image/png"),
+        Some("svg") => Some("image/svg+xml"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("webp") => Some("image/webp"),
+        Some("gif") => Some("image/gif"),
+        _ => None,
+    };
+    let inside = |p: &std::path::Path| match (p.canonicalize(), root.canonicalize()) {
+        (Ok(a), Ok(b)) => a.starts_with(b),
+        _ => false,
+    };
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(w) = wp_icon.filter(|w| !w.contains("..")) {
+        cands.push(root.join("wp-content").join("uploads").join(w));
+    }
+    for page in ["index.html", "index.php"] {
+        let Ok(t) = std::fs::read_to_string(root.join(page)) else { continue };
+        let head: String = t.chars().take(20_000).collect();
+        for part in head.split("<link").skip(1) {
+            let tag = part.split('>').next().unwrap_or("");
+            let low = tag.to_ascii_lowercase();
+            if low.contains("rel=\"icon\"") || low.contains("rel=\"shortcut icon\"") || low.contains("rel='icon'") {
+                if let Some(i) = low.find("href=") {
+                    let rest = &tag[i + 5..];
+                    let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'');
+                    let href = match q { Some(q) => rest[1..].split(q).next().unwrap_or(""), None => rest.split_whitespace().next().unwrap_or("") };
+                    if !href.is_empty() && !href.contains("://") && !href.starts_with("//") && !href.starts_with("data:") && !href.contains("..") {
+                        cands.push(root.join(href.split(['?', '#']).next().unwrap_or("").trim_start_matches('/')));
+                    }
+                }
+            }
+        }
+    }
+    for n in ["favicon.ico", "favicon.png", "favicon.svg", "assets/favicon.ico", "assets/favicon.png", "assets/images/favicon.png", "images/favicon.png", "img/favicon.png", "apple-touch-icon.png"] {
+        cands.push(root.join(n));
+    }
+    for p in cands {
+        let Some(m) = mime(&p) else { continue };
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 300_000 || !inside(&p) {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&p) {
+            return Some(format!("data:{m};base64,{}", crate::shot::base64(&bytes)));
+        }
+    }
+    None
+}
+
+/// What removing a site can take with it. `deletable` is true only for a project folder inside RUSTAMP's own `www` folder.
+struct RemovePlan {
+    kind: &'static str,
+    root: Option<PathBuf>,
+    project: Option<PathBuf>,
+    deletable: bool,
+    database: Option<String>,
+}
+
+fn remove_plan(cfg: &rustamp_core::Config, domain: &str) -> Option<RemovePlan> {
+    let site = cfg.sites.iter().find(|s| s.domain == domain)?;
+    let (kind, root) = match &site.kind {
+        SiteKind::Static { root } => ("static", Some(root.clone())),
+        SiteKind::Php { root, .. } => ("php", Some(root.clone())),
+        SiteKind::App { root, .. } => ("app", Some(root.clone())),
+        SiteKind::Proxy { .. } => ("proxy", None),
+    };
+    // a site served from <project>/website (or /public) belongs to <project>
+    let project = root.as_ref().map(|r| if matches!(kind, "php" | "static") { project_of(r) } else { r.clone() });
+    let deletable = match (project.as_ref().and_then(|p| p.canonicalize().ok()), cfg.www_dir().canonicalize().ok()) {
+        (Some(p), Some(w)) => p != w && p.starts_with(&w),
+        _ => false,
+    };
+    let database = root.as_ref().and_then(|r| detect_database(r)).or_else(|| project.as_ref().and_then(|p| detect_database(p)));
+    Some(RemovePlan { kind, root, project, deletable, database })
+}
+
+/// `/api/sites/<domain>/backups[/restore|/<file>]` -> (domain, rest).
+fn backup_route(p: &str) -> Option<(&str, &str)> {
+    let r = p.strip_prefix("/api/sites/")?;
+    let i = r.find("/backups")?;
+    let rest = &r[i + 8..];
+    (rest.is_empty() || rest.starts_with('/')).then_some((&r[..i], rest))
+}
+
 fn php_site_root(cfg: &rustamp_core::Config, domain: &str) -> Option<PathBuf> {
     cfg.sites.iter().find(|s| s.domain == domain).and_then(|s| if let SiteKind::Php { root, .. } = &s.kind { Some(root.clone()) } else { None })
 }
 
 fn detect_database(root: &std::path::Path) -> Option<String> {
+    // Laravel is served from website/public: its .env sits one level up
+    if root.file_name().map(|n| n == "public").unwrap_or(false) && root.parent().map(|p| p.join("artisan").is_file()).unwrap_or(false) {
+        return detect_database(root.parent()?);
+    }
+    if let Ok(t) = std::fs::read_to_string(root.join("config.php")) {
+        if root.join("system").join("startup.php").is_file() {
+            return t.lines().find(|l| l.contains("DB_DATABASE")).and_then(|l| l.split('\'').nth(3)).filter(|n| !n.is_empty() && n.len() < 80).map(str::to_string);
+        }
+    }
     if let Ok(t) = std::fs::read_to_string(root.join("wp-config.php")) {
         let i = t.find("'DB_NAME'")?;
         return t[i + 9..].split('\'').nth(1).filter(|n| !n.is_empty() && n.len() < 80).map(str::to_string);
@@ -105,6 +285,12 @@ fn detect_database(root: &std::path::Path) -> Option<String> {
 
 fn detect_app(kind: &str, root: Option<&std::path::Path>, runtime: Option<&str>) -> &'static str {
     if let Some(r) = root {
+        if r.file_name().map(|n| n == "public").unwrap_or(false) && r.parent().map(|p| p.join("artisan").is_file() && p.join("bootstrap").is_dir()).unwrap_or(false) {
+            return "laravel";
+        }
+        if r.join("system").join("startup.php").is_file() && r.join("catalog").is_dir() {
+            return "opencart";
+        }
         if r.join("wp-config.php").is_file() || r.join("wp-includes").is_dir() || r.join("wp-content").is_dir() {
             return "wordpress";
         }
@@ -138,6 +324,7 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
     }
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
     let body = if matches!(method, Method::POST | Method::PUT) {
         match Limited::new(req.into_body(), 512 * 1024).collect().await {
             Ok(b) => b.to_bytes(),
@@ -148,6 +335,30 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
     };
     match (method, path.as_str()) {
         (Method::GET, "/api/status") => status(&d).await,
+        (Method::GET, "/api/mcp") => json_resp(StatusCode::OK, crate::mcpapi::info(&d).await),
+        (Method::PUT, "/api/mcp") => mcp_reply(crate::mcpapi::set(&d, &serde_json::from_slice(&body).unwrap_or_default()).await),
+        (Method::POST, "/api/mcp/connections") => mcp_reply(crate::mcpapi::add_conn(&d, &serde_json::from_slice(&body).unwrap_or_default()).await),
+        (Method::POST, "/api/mcp/connections/test") => mcp_reply(crate::mcpapi::test_conn(&d, &serde_json::from_slice(&body).unwrap_or_default()).await),
+        (Method::DELETE, p) if p.starts_with("/api/mcp/connections/") => mcp_reply(crate::mcpapi::remove_conn(&d, p.trim_start_matches("/api/mcp/connections/")).await),
+        (Method::GET, "/api/mcp/install") => json_resp(StatusCode::OK, crate::mcpapi::install_status().await),
+        (Method::POST, "/api/mcp/install") => mcp_reply(crate::mcpapi::install(&serde_json::from_slice(&body).unwrap_or_default()).await),
+        (Method::POST, "/api/mcp/bundle") => mcp_reply(crate::mcpapi::bundle(&serde_json::from_slice(&body).unwrap_or_default()).await),
+        (Method::POST, "/api/mcp/query") => mcp_reply(crate::mcpapi::query(&d, &serde_json::from_slice(&body).unwrap_or_default()).await),
+        (Method::POST, "/api/mcp/import") => mcp_reply(crate::mcpapi::import(&d, &serde_json::from_slice(&body).unwrap_or_default()).await),
+        (Method::GET, "/api/resources") => json_resp(StatusCode::OK, crate::resources::snapshot()),
+        (Method::GET, "/api/logs") => json_resp(StatusCode::OK, crate::logapi::entries(&query)),
+        (Method::GET, "/api/logs/files") => json_resp(StatusCode::OK, crate::logapi::files(&d.config().await)),
+        (Method::GET, "/api/logs/file") => match crate::logapi::file(&d.config().await, &crate::logapi::param(&query, "name")) {
+            Ok(v) => json_resp(StatusCode::OK, v),
+            Err(e) => err(StatusCode::NOT_FOUND, e),
+        },
+        (Method::POST, "/api/logs/clear") => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            match crate::logapi::clear(&d.config().await, v["file"].as_str().unwrap_or("")) {
+                Ok(()) => json_resp(StatusCode::OK, json!({ "ok": true })),
+                Err(e) => err(StatusCode::NOT_FOUND, e),
+            }
+        }
         (Method::GET, "/api/doctor") => {
             let c = d.config().await;
             let ports = [(80, "standard HTTP"), (443, "standard HTTPS"), (c.http_port, "gateway HTTP"), (c.https_port, "gateway HTTPS"), (c.control_port, "control API"), (3306, "MySQL")];
@@ -260,6 +471,11 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
             json_resp(StatusCode::OK, json!({ "jobs": jobs }))
         }
         (Method::POST, "/api/wordpress/install") => wp_install_api(&d, &body).await,
+        (Method::GET, "/api/apps/jobs") => {
+            let jobs: Vec<phpman::Job> = d.downloads.lock().unwrap().values().filter(|j| j.id.starts_with("app:")).cloned().collect();
+            json_resp(StatusCode::OK, json!({ "jobs": jobs }))
+        }
+        (Method::POST, "/api/apps/install") => app_install_api(&d, &body).await,
         (Method::GET, "/api/phpmyadmin") => pma_status(&d).await,
         (Method::POST, "/api/phpmyadmin/install") => tool_install_api(&d, &serde_json::json!({ "kind": "phpmyadmin" })).await,
         (Method::POST, "/api/tools/install") | (Method::POST, "/api/tools/update") => tool_install_api(&d, &serde_json::from_slice(&body).unwrap_or_default()).await,
@@ -334,10 +550,12 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
             let mut created_root: Option<PathBuf> = None;
             let mut root = a.root;
             if matches!(a.kind.as_str(), "static" | "php" | "app") && root.is_none() {
-                let r = cfg.www_dir().join(rustamp_core::strip_tld(&host));
-                if let Err(e) = std::fs::create_dir_all(&r) {
-                    return err(StatusCode::BAD_REQUEST, format!("cannot create {}: {e}", r.display()));
+                let project = cfg.www_dir().join(rustamp_core::strip_tld(&host));
+                if let Err(e) = std::fs::create_dir_all(&project) {
+                    return err(StatusCode::BAD_REQUEST, format!("cannot create {}: {e}", project.display()));
                 }
+                // PHP and static projects are served from <project>/public so the project folder stays free for other files.
+                let r = if a.kind == "app" { project.clone() } else { serve_dir(project.clone(), true) };
                 let empty = std::fs::read_dir(&r).map(|mut i| i.next().is_none()).unwrap_or(false);
                 if empty {
                     let (file, text) = if a.kind == "app" {
@@ -349,8 +567,10 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
                     };
                     let _ = std::fs::write(r.join(file), text);
                 }
-                created_root = Some(r.clone());
+                created_root = Some(project);
                 root = Some(r);
+            } else if matches!(a.kind.as_str(), "static" | "php") {
+                root = root.map(|r| serve_dir(r, a.public.unwrap_or(false)));
             }
             let kind = match (a.kind.as_str(), root, a.php_dir, a.port) {
                 ("static", Some(root), _, _) => SiteKind::Static { root },
@@ -372,8 +592,6 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
                     SiteKind::App { root, runtime: k.id.to_string(), runtime_dir: item.exe.parent().map(|p| p.to_path_buf()), cmd, port }
                 }
                 ("php", Some(root), php_dir, _) => {
-                    // Laravel / Symfony style projects serve from public/.
-                    let root = if root.join("artisan").is_file() && root.join("public").join("index.php").is_file() { root.join("public") } else { root };
                     let php_dir = match php_dir {
                         Some(p) => p,
                         None => match phpman::preferred(&phpman::installed(&cfg.bin_dir("php"), cfg.default_php.as_deref())) {
@@ -387,9 +605,63 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
                 _ => return err(StatusCode::BAD_REQUEST, "kind must be static{root?} | php{root?,php_dir?} | proxy{port} | app{root?,runtime,cmd?}"),
             };
             match d.mutate(|c| c.add_site(&domain, kind).map(|_| ())).await {
-                Ok(()) => json_resp(StatusCode::CREATED, json!({ "ok": true, "domain": host, "root": created_root })),
+                Ok(()) => {
+                    rustamp_core::logs::info("system", &host, &format!("site added ({})", a.kind));
+                    json_resp(StatusCode::CREATED, json!({ "ok": true, "domain": host, "root": created_root }))
+                }
                 Err(e @ rustamp_core::Error::Duplicate(_)) => err(StatusCode::CONFLICT, e),
                 Err(e) => err(StatusCode::BAD_REQUEST, e),
+            }
+        }
+        (Method::GET, "/api/mail") => json_resp(StatusCode::OK, crate::mailman::status(&d).await),
+        (m, p) if p.starts_with("/api/mail/") => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            match (m, p.trim_start_matches("/api/mail/")) {
+                (Method::POST, "install") => mcp_reply(crate::mailman::install(&d, false).await),
+                (Method::POST, "update") => mcp_reply(crate::mailman::install(&d, true).await),
+                (Method::POST, "check") => mcp_reply(crate::mailman::check(&d).await),
+                (Method::POST, "start") => mcp_reply(crate::mailman::turn_on(&d).await),
+                (Method::POST, "stop") => mcp_reply(crate::mailman::turn_off(&d).await),
+                (Method::PUT, "settings") => mcp_reply(crate::mailman::update(&d, &v).await),
+                (Method::POST, "test") => mcp_reply(crate::mailman::test(&d, &v).await),
+                (Method::POST, "relay-test") => mcp_reply(crate::mailman::test_relay(&d).await),
+                (Method::DELETE, "messages") => mcp_reply(crate::mailman::clear(&d).await),
+                _ => err(StatusCode::METHOD_NOT_ALLOWED, "unsupported mail request"),
+            }
+        }
+        (Method::GET, "/api/cron") => json_resp(StatusCode::OK, crate::cron::list(&d).await),
+        (Method::POST, "/api/cron") => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            match crate::cron::create(&d, &v).await {
+                Ok(j) => json_resp(StatusCode::CREATED, j),
+                Err((s, m)) => err(s, m),
+            }
+        }
+        (m, p) if p.starts_with("/api/cron/") => {
+            let rest = p.trim_start_matches("/api/cron/");
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            match (m, rest.split_once('/')) {
+                (Method::POST, Some((id, "run"))) => mcp_reply(crate::cron::run_job(&d, id).await),
+                (Method::PUT, None) => mcp_reply(crate::cron::update(&d, rest, &v).await),
+                (Method::DELETE, None) => mcp_reply(crate::cron::delete(&d, rest).await),
+                _ => err(StatusCode::METHOD_NOT_ALLOWED, "unsupported cron request"),
+            }
+        }
+        (m, p) if backup_route(p).is_some() => {
+            let (domain, rest) = backup_route(p).unwrap_or_default();
+            let cfg = d.config().await;
+            let Some(plan) = remove_plan(&cfg, domain) else { return err(StatusCode::NOT_FOUND, "no such site") };
+            let Some(project) = plan.project.clone() else { return err(StatusCode::BAD_REQUEST, "this site has no project folder") };
+            let db = plan.database.as_deref();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            match (m, rest) {
+                (Method::GET, "") => json_resp(StatusCode::OK, crate::sqlbackup::info(&d, &project, db).await),
+                (Method::POST, "") => mcp_reply(crate::sqlbackup::create(&d, domain, &project, db, "").await),
+                (Method::POST, "/restore") => mcp_reply(crate::sqlbackup::restore(&d, domain, &project, db, v["file"].as_str().unwrap_or("")).await),
+                (Method::POST, "/settings") => mcp_reply(crate::sqlbackup::save_settings(&project, v["mirror"].as_str().unwrap_or(""), v["enabled"].as_bool().unwrap_or(false))),
+                (Method::POST, "/sync") => mcp_reply(crate::sqlbackup::sync(domain, &project)),
+                (Method::DELETE, f) if f.len() > 1 => mcp_reply(crate::sqlbackup::delete(domain, &project, &f[1..])),
+                _ => err(StatusCode::METHOD_NOT_ALLOWED, "unsupported backup request"),
             }
         }
         (Method::GET, p) if p.starts_with("/api/sites/") && p.ends_with("/wp-users") => {
@@ -426,15 +698,189 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             let server = v["server"].as_str().map(String::from);
             match d.mutate(|c| c.set_server(&domain, server.as_deref())).await {
-                Ok(()) => json_resp(StatusCode::OK, json!({ "ok": true })),
+                Ok(()) => {
+                    rustamp_core::logs::info("system", &domain, &format!("web server set to {}", server.as_deref().unwrap_or("built-in gateway")));
+                    json_resp(StatusCode::OK, json!({ "ok": true }))
+                }
                 Err(e @ rustamp_core::Error::NotFound(_)) => err(StatusCode::NOT_FOUND, e),
                 Err(e) => err(StatusCode::BAD_REQUEST, e),
             }
         }
+        // What happens to the mail a site sends: { "mode": "default" | "off" | "matching" | "all" }.
+        (Method::POST, p) if p.starts_with("/api/sites/") && p.ends_with("/mail") => {
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/mail").to_string();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let mode = v["mode"].as_str().unwrap_or("").to_string();
+            if let Err(e) = crate::mailman::check_site_mode(&d.dir, &mode) {
+                return err(StatusCode::BAD_REQUEST, e);
+            }
+            match d.mutate(|c| c.set_mail(&domain, Some(&mode))).await {
+                Ok(()) => {
+                    rustamp_core::logs::info("mail", &domain, &format!("mail mode set to {}", if mode.is_empty() || mode == "default" { "the default" } else { mode.as_str() }));
+                    json_resp(StatusCode::OK, json!({ "ok": true }))
+                }
+                Err(e @ rustamp_core::Error::NotFound(_)) => err(StatusCode::NOT_FOUND, e),
+                Err(e) => err(StatusCode::BAD_REQUEST, e),
+            }
+        }
+        // Switch one site off or on: { "on": true|false }. Off sites run nothing and stay off after a restart.
+        (Method::POST, p) if p.starts_with("/api/sites/") && p.ends_with("/power") => {
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/power").to_string();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let Some(on) = v["on"].as_bool() else { return err(StatusCode::BAD_REQUEST, "send {\"on\": true|false}") };
+            match d.mutate(|c| c.set_stopped(&domain, !on)).await {
+                Ok(()) => {
+                    rustamp_core::logs::info("system", &domain, if on { "site switched on" } else { "site switched off" });
+                    json_resp(StatusCode::OK, json!({ "ok": true, "running": on }))
+                }
+                Err(e @ rustamp_core::Error::NotFound(_)) => err(StatusCode::NOT_FOUND, e),
+                Err(e) => err(StatusCode::BAD_REQUEST, e),
+            }
+        }
+        // Change the PHP build a PHP site runs on: { "id": "<folder name under bin/php>" }. Workers restart on the new build.
+        (Method::POST, p) if p.starts_with("/api/sites/") && p.ends_with("/php") => {
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/php").to_string();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let id = v["id"].as_str().unwrap_or("").to_string();
+            let cfg = d.config().await;
+            let installed = phpman::installed(&cfg.bin_dir("php"), cfg.default_php.as_deref());
+            let Some(b) = installed.iter().find(|i| i.id == id) else { return err(StatusCode::BAD_REQUEST, "that PHP is not installed in RUSTAMP") };
+            let dir = b.dir.clone();
+            let _ = phpman::ensure_ini(&dir);
+            match d.mutate(|c| c.set_php_dir(&domain, dir.clone())).await {
+                Ok(()) => {
+                    rustamp_core::logs::info("system", &domain, &format!("PHP changed to {}", b.version));
+                    json_resp(StatusCode::OK, json!({ "ok": true, "php_dir": dir, "version": b.version }))
+                }
+                Err(e @ rustamp_core::Error::NotFound(_)) => err(StatusCode::NOT_FOUND, e),
+                Err(e) => err(StatusCode::BAD_REQUEST, e),
+            }
+        }
+        // Front-page picture: GET returns the last one taken (if any), POST takes a new one.
+        // The site's own favicon as a data: URI, when it has one (a file in the site, the <link rel="icon"> of its home page, or a WordPress site icon).
+        (Method::GET, p) if p.starts_with("/api/sites/") && p.ends_with("/favicon") => {
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/favicon").to_string();
+            let cfg = d.config().await;
+            let Some(root) = cfg.site(&domain).and_then(|s| match &s.kind { SiteKind::Php { root, .. } | SiteKind::Static { root } => Some(root.clone()), _ => None }) else { return json_resp(StatusCode::OK, json!({ "data": null })) };
+            let mut wp_icon: Option<String> = None;
+            if let (Some(db), Some(prefix)) = (detect_database(&root), crate::wpman::table_prefix(&root)) {
+                let ok = |x: &str| x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if ok(&db) && ok(&prefix) {
+                    let g = d.db.lock().await;
+                    if let Some(r) = g.as_ref() {
+                        let q = format!("SELECT meta_value FROM `{db}`.`{prefix}postmeta` WHERE meta_key = '_wp_attached_file' AND post_id = (SELECT option_value FROM `{db}`.`{prefix}options` WHERE option_name = 'site_icon' LIMIT 1) LIMIT 1");
+                        wp_icon = r.sql(&q).await.ok().map(|o| o.trim().to_string()).filter(|o| !o.is_empty());
+                    }
+                }
+            }
+            let data = tokio::task::spawn_blocking(move || find_favicon(&root, wp_icon.as_deref())).await.ok().flatten();
+            json_resp(StatusCode::OK, json!({ "data": data }))
+        }
+        // Disk the project uses: its whole folder (source, uploads, vendor, logs...) plus its database when it has one.
+        (Method::GET, p) if p.starts_with("/api/sites/") && p.ends_with("/usage") => {
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/usage").to_string();
+            let cfg = d.config().await;
+            let Some(plan) = remove_plan(&cfg, &domain) else { return err(StatusCode::NOT_FOUND, "no such site") };
+            let folder = plan.project.clone().or(plan.root.clone());
+            let (bytes, files, partial) = match folder {
+                Some(f) => tokio::task::spawn_blocking(move || dir_size(&f, 3_000_000, std::time::Duration::from_secs(25))).await.unwrap_or((0, 0, true)),
+                None => (0, 0, false),
+            };
+            let mut db_bytes: Option<u64> = None;
+            if let Some(db) = plan.database.as_ref().filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+                let g = d.db.lock().await;
+                if let Some(r) = g.as_ref() {
+                    let q = format!("SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = '{db}'");
+                    db_bytes = r.sql(&q).await.ok().and_then(|o| o.trim().parse::<f64>().ok()).map(|v| v as u64);
+                }
+            }
+            json_resp(StatusCode::OK, json!({ "folder_bytes": bytes, "files": files, "partial": partial, "database": plan.database, "db_bytes": db_bytes, "total_bytes": bytes + db_bytes.unwrap_or(0) }))
+        }
+        (m, p) if (m == Method::GET || m == Method::POST) && p.starts_with("/api/sites/") && p.ends_with("/screenshot") => {
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/screenshot").to_string();
+            let cfg = d.config().await;
+            if cfg.site(&domain).is_none() { return err(StatusCode::NOT_FOUND, "no such site") }
+            let file = crate::shot::file_for(&d.dir.join("screenshots"), &domain);
+            if m == Method::POST {
+                let Some(browser) = crate::shot::find_browser() else { return err(StatusCode::CONFLICT, "no browser found: install Microsoft Edge or Google Chrome to take previews") };
+                let _one_at_a_time = SHOT_LOCK.lock().await;
+                let url = format!("https://{domain}{}", if cfg.https_port == 443 { String::new() } else { format!(":{}", cfg.https_port) });
+                if let Err(e) = crate::shot::capture(&browser, &url, &domain, &file).await { return err(StatusCode::BAD_GATEWAY, e) }
+            }
+            match std::fs::read(&file) {
+                Ok(bytes) => {
+                    let taken = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|x| x.as_secs()).unwrap_or(0);
+                    json_resp(StatusCode::OK, json!({ "exists": true, "taken": taken, "data": format!("data:image/png;base64,{}", crate::shot::base64(&bytes)), "browser_found": crate::shot::find_browser().is_some() }))
+                }
+                Err(_) => json_resp(StatusCode::OK, json!({ "exists": false, "browser_found": crate::shot::find_browser().is_some() })),
+            }
+        }
+        (Method::GET, p) if p.starts_with("/api/sites/") && p.ends_with("/remove-plan") => {
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/remove-plan");
+            let cfg = d.config().await;
+            let Some(plan) = remove_plan(&cfg, domain) else { return err(StatusCode::NOT_FOUND, "no such site") };
+            let db_running = d.db.lock().await.as_mut().map(|r| r.alive()).unwrap_or(false);
+            json_resp(StatusCode::OK, json!({ "domain": domain, "kind": plan.kind, "root": plan.root, "project": plan.project, "deletable": plan.deletable, "database": plan.database, "db_running": db_running }))
+        }
+        (Method::POST, p) if p.starts_with("/api/sites/") && p.ends_with("/remove") => {
+            // Remove a site and, when asked, its project folder (only inside <root>/www) and its database.
+            let domain = p.trim_start_matches("/api/sites/").trim_end_matches("/remove").to_string();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let (want_files, want_db) = (v["files"].as_bool().unwrap_or(false), v["database"].as_bool().unwrap_or(false));
+            let cfg = d.config().await;
+            let Some(plan) = remove_plan(&cfg, &domain) else { return err(StatusCode::NOT_FOUND, "no such site") };
+            if want_files && !plan.deletable {
+                return err(StatusCode::CONFLICT, "this project folder is outside RUSTAMP's www folder, so RUSTAMP will not delete it: remove it yourself");
+            }
+            if let Err(e) = d.mutate(|c| c.remove_site(&domain)).await {
+                return err(StatusCode::BAD_REQUEST, e);
+            }
+            let mut warnings: Vec<String> = Vec::new();
+            let mut dropped: Option<String> = None;
+            if want_db {
+                if let Some(name) = &plan.database {
+                    let g = d.db.lock().await;
+                    match g.as_ref() {
+                        Some(r) => match r.drop_database(name).await {
+                            Ok(()) => dropped = Some(name.clone()),
+                            Err(e) => warnings.push(format!("database {name} was not deleted: {e}")),
+                        },
+                        None => warnings.push(format!("database {name} was not deleted: the database server is not running")),
+                    }
+                }
+            }
+            let mut files_removed = false;
+            if want_files {
+                if let Some(proj) = &plan.project {
+                    // the site's processes were just stopped: Windows may need a moment to release the files
+                    let mut last = Ok(());
+                    for _ in 0..6 {
+                        last = std::fs::remove_dir_all(proj);
+                        if last.is_ok() || !proj.exists() {
+                            last = Ok(());
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                    match last {
+                        Ok(()) => {
+                            files_removed = true;
+                            let _ = std::fs::remove_file(cfg.logs_dir().join(format!("{domain}.log")));
+                        }
+                        Err(e) => warnings.push(format!("folder {} was not fully deleted: {e}", proj.display())),
+                    }
+                }
+            }
+            json_resp(StatusCode::OK, json!({ "ok": true, "removed_files": files_removed, "dropped_database": dropped, "warnings": warnings }))
+        }
         (Method::DELETE, p) if p.starts_with("/api/sites/") => {
             let domain = p.trim_start_matches("/api/sites/").to_string();
             match d.mutate(|c| c.remove_site(&domain)).await {
-                Ok(()) => json_resp(StatusCode::OK, json!({ "ok": true })),
+                Ok(()) => {
+                    rustamp_core::logs::info("system", &domain, "site removed");
+                    crate::cron::remove_site(&d.dir, &domain);
+                    json_resp(StatusCode::OK, json!({ "ok": true }))
+                }
                 Err(e @ rustamp_core::Error::NotFound(_)) => err(StatusCode::NOT_FOUND, e),
                 Err(e) => err(StatusCode::BAD_REQUEST, e),
             }
@@ -472,6 +918,8 @@ async fn status(d: &Arc<Daemon>) -> Resp {
                 php_dir,
                 port,
                 server: s.server.clone(),
+                stopped: s.stopped,
+                mail: s.mail.clone(),
             }
         })
         .collect();
@@ -819,6 +1267,76 @@ async fn db_api(d: &Arc<Daemon>, method: Method, path: &str, body: &[u8]) -> Res
     }
 }
 
+/// POST /api/apps/install {app: "laravel"|"opencart", domain, admin_user?, admin_pass?, admin_email?}: needs a running DB server and an empty PHP site.
+/// Laravel is installed with Composer into the site's folder and the site is then served from its `public/`.
+async fn app_install_api(d: &Arc<Daemon>, body: &[u8]) -> Resp {
+    use crate::{appinstall, dbman, wpman};
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let cfg = d.config().await;
+    let app: &'static str = match v["app"].as_str() {
+        Some("laravel") => "laravel",
+        Some("opencart") => "opencart",
+        _ => return err(StatusCode::BAD_REQUEST, "app must be laravel or opencart"),
+    };
+    let Some(domain) = v["domain"].as_str() else { return err(StatusCode::BAD_REQUEST, "domain required") };
+    let Some(site) = cfg.site(domain) else { return err(StatusCode::NOT_FOUND, "no such site") };
+    let SiteKind::Php { root, php_dir } = &site.kind else { return err(StatusCode::BAD_REQUEST, "this needs a PHP site") };
+    let (user, pass, email) = (v["admin_user"].as_str().unwrap_or("admin"), v["admin_pass"].as_str().unwrap_or(""), v["admin_email"].as_str().unwrap_or("admin@example.local"));
+    if app == "opencart" {
+        if !wpman::clean_ident(user, 60) {
+            return err(StatusCode::BAD_REQUEST, "admin_user: letters, digits . _ - only");
+        }
+        if pass.len() < 6 || pass.len() > 120 {
+            return err(StatusCode::BAD_REQUEST, "admin_pass: 6-120 characters");
+        }
+        if !email.contains('@') || email.len() > 120 || email.chars().any(|c| c.is_whitespace()) {
+            return err(StatusCode::BAD_REQUEST, "admin_email looks wrong");
+        }
+    }
+    if let Err(e) = appinstall::folder_ready(root, app) {
+        return err(StatusCode::CONFLICT, e);
+    }
+    let db_name = dbman::db_name_for_app(dbman::app_db_prefix(app), domain);
+    {
+        let mut g = d.db.lock().await;
+        if !g.as_mut().map(|r| r.alive()).unwrap_or(false) {
+            return err(StatusCode::CONFLICT, "start the database server first (MySQL page)");
+        }
+        if let Err(e) = wpman::prepare_db(g.as_ref().unwrap(), &db_name).await {
+            return err(StatusCode::BAD_GATEWAY, e);
+        }
+    }
+    let port = if cfg.https_port == 443 { String::new() } else { format!(":{}", cfg.https_port) };
+    let data = cfg.bin_dir("php").parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cfg.bin_dir("php"));
+    let o = appinstall::Opts {
+        app,
+        domain: domain.to_string(),
+        root: root.clone(),
+        tmp: data.join(".downloads").join(format!("{app}-{domain}")),
+        php_dir: php_dir.clone(),
+        composer_dir: data.join("composer"),
+        site_url: format!("https://{domain}{port}"),
+        db_name: db_name.clone(),
+        db_host: "127.0.0.1".into(),
+        db_port: cfg.db_port,
+        db_user: cfg.db_user.clone(),
+        db_pass: cfg.db_pass.clone(),
+        admin_user: user.to_string(),
+        admin_pass: pass.to_string(),
+        admin_email: email.to_string(),
+    };
+    let id = appinstall::job_id(app, domain);
+    let admin_url = if app == "opencart" { format!("{}/admin/", o.site_url) } else { o.site_url.clone() };
+    let (dd, dom) = (d.clone(), domain.to_string());
+    tokio::spawn(appinstall::install(d.downloads.clone(), o, move |docroot| async move {
+        if docroot != dd.config().await.site(&dom).map(|s| match &s.kind { SiteKind::Php { root, .. } => root.clone(), _ => PathBuf::new() }).unwrap_or_default() {
+            dd.mutate(|c| c.set_root(&dom, docroot.clone())).await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }));
+    json_resp(StatusCode::ACCEPTED, json!({ "ok": true, "id": id, "database": db_name, "admin_url": admin_url }))
+}
+
 /// POST /api/wordpress/install {domain, title?, admin_user, admin_pass, admin_email}: needs a running DB server and an empty PHP site.
 async fn wp_install_api(d: &Arc<Daemon>, body: &[u8]) -> Resp {
     use crate::{dbman, wpman};
@@ -857,6 +1375,7 @@ async fn wp_install_api(d: &Arc<Daemon>, body: &[u8]) -> Resp {
     let o = wpman::Opts {
         domain: domain.to_string(),
         root: root.clone(),
+        tmp: cfg.bin_dir("php").parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cfg.bin_dir("php")).join(".downloads").join(format!("wp-{domain}")),
         php_dir: php_dir.clone(),
         site_url: format!("https://{domain}{port}"),
         db_name: db_name.clone(),

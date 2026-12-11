@@ -1,7 +1,9 @@
 import { esc, icon, StatusPill, Button, PageSection, DataTable, ActionMenu, EmptyStateCard, showModal, closeModal, toast, confirmDialog, pending } from "./components.js";
 import { t } from "./i18n.js";
 import { ctx, api, invoke } from "./ctx.js";
+import { withProgress } from "./busy.js";
 import { settingsForm } from "./sitephp.js";
+import { tzControl } from "./tzfield.js";
 
 // PHP manager: installed builds under <root>\bin\php, download list from php.net, default tick,
 // per-version Extensions / Quick settings / php.ini. All real work happens in rustampd.
@@ -13,7 +15,7 @@ const QUICK = [
   { key: "max_execution_time", label: "Max execution time (s)", hint: "e.g. 120" },
   { key: "display_errors", label: "Display errors", choices: ["On", "Off"] },
   { key: "error_reporting", label: "Error reporting", hint: "e.g. E_ALL" },
-  { key: "date.timezone", label: "Timezone", hint: "e.g. Asia/Ho_Chi_Minh" },
+  { key: "date.timezone", label: "Timezone", hint: "e.g. Asia/Ho_Chi_Minh", zones: true },
 ];
 
 const S = { defaults: null, releases: null, relError: "", loadingRel: false, detail: null, extQ: "" };
@@ -150,7 +152,7 @@ function tabBody(d) {
     if (!d.settings) return `<div class="empty-row">${esc(t("Loading…"))}</div>`;
     return `<form id="quick-form" class="qgrid">${QUICK.map((q) => {
       const v = d.settings[q.key] ?? "";
-      const input = q.choices
+      const input = q.zones ? tzControl(q.key, v) : q.choices
         ? `<select name="${q.key}">${["", ...q.choices].map((c) => `<option value="${c}"${c.toLowerCase() === v.toLowerCase() ? " selected" : ""}>${c || "—"}</option>`).join("")}</select>`
         : `<input name="${q.key}" value="${esc(v)}" placeholder="${esc(q.hint)}" autocomplete="off" spellcheck="false">`;
       return `<div class="field"><span>${esc(t(q.label))}</span>${input}</div>`;
@@ -187,24 +189,25 @@ export const PHP_ACTIONS = {
   "php-copy": async (build) => {
     const key = `copy|php|${build}`;
     pending.add(key); ctx.rerender();
-    try {
-      const r = await api("POST", "/api/php/import", { build, copy: true });
-      if (r.overview) ctx.state.php = r.overview; else await loadPhp();
-      toast(t("Copied into RUSTAMP. The original is untouched."));
-    } catch (e) { toast(String(e), "bad"); }
-    finally { pending.delete(key); ctx.rerender(); }
+    const res = await withProgress({ title: t("Copying PHP into RUSTAMP"), steps: [{ id: "c", label: t("Copy the PHP folder") }, { id: "l", label: t("Reload PHP versions") }] }, async (p) => {
+      p.start("c"); const r = await api("POST", "/api/php/import", { build, copy: true }); p.done("c");
+      p.start("l"); if (r.overview) ctx.state.php = r.overview; else await loadPhp(); p.done("l");
+    });
+    if (res.ok) toast(t("Copied into RUSTAMP. The original is untouched."));
+    pending.delete(key); ctx.rerender();
   },
   "php-import": async (build) => {
     const ok = await confirmDialog({ title: t("Move this PHP into RUSTAMP?"), text: t("The folder {f} is moved to {to}. The app it came from (Laragon or LocalWP) will no longer find it.", { f: build, to: php()?.folder || "" }), confirmLabel: t("Move") });
     if (!ok) return;
     const key = `move|php|${build}`;
     pending.add(key); ctx.rerender();
-    try {
-      const r = await api("POST", "/api/php/import", { build });
-      if (r.overview) ctx.state.php = r.overview; else await loadPhp();
-      toast(r.warning || t("Moved into RUSTAMP"), r.warning ? "bad" : "ok");
-    } catch (e) { toast(String(e), "bad"); }
-    finally { pending.delete(key); ctx.rerender(); }
+    const res = await withProgress({ title: t("Moving PHP into RUSTAMP"), steps: [{ id: "m", label: t("Move the PHP folder") }, { id: "l", label: t("Reload PHP versions") }] }, async (p) => {
+      p.start("m"); const r = await api("POST", "/api/php/import", { build }); p.done("m");
+      p.start("l"); if (r.overview) ctx.state.php = r.overview; else await loadPhp(); p.done("l");
+      return r;
+    });
+    if (res.ok) toast(res.value.warning || t("Moved into RUSTAMP"), res.value.warning ? "bad" : "ok");
+    pending.delete(key); ctx.rerender();
   },
   "php-detail": (a) => { const [id, tab] = a.split("|"); openDetail(id, tab); },
   "php-tab": (tab) => { if (!S.detail) return; S.detail.tab = tab; S.detail.err = ""; drawDetail(); loadTab(); },

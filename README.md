@@ -26,7 +26,7 @@
 
 > **Stop fighting ports. Start building.**
 
-**Project status: alpha, Windows first.** The desktop app, the background daemon and the gateway work today, but there is no stable release and no supported installer yet (the latest stable release is still pending). macOS and Linux are not available yet. Expect rough edges and breaking changes.
+**Project status: alpha, Windows first (v0.3.3).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
 
 ## Why RUSTAMP?
 
@@ -36,7 +36,7 @@ RUSTAMP gives you one gateway that routes local websites by hostname, so interna
 
 | Traditional setup | RUSTAMP |
 | --- | --- |
-| `https://nexrc.test:8443` | `https://nexrc.test` |
+| `https://website.local:8443` | `https://website.local` |
 | `localhost:8080/phpmyadmin`, manually configured | `localhost/phpmyadmin`, already signed in with your database account |
 | Separate servers competing for ports | One gateway on 80/443, or on ports you choose |
 | Manual runtime switching | Per-site runtime configuration |
@@ -46,15 +46,20 @@ RUSTAMP gives you one gateway that routes local websites by hostname, so interna
 
 | Area | What works today |
 | --- | --- |
-| Unified gateway | Local `*.test` domains, automatic HTTPS with a local CA limited to `.test`, reverse proxy, live port changes, port-conflict diagnostics |
+| Unified gateway | Local `*.local` domains, automatic HTTPS with a local CA limited to `.local`, reverse proxy, live port changes, port-conflict diagnostics |
 | Runtime manager | Download and switch PHP versions per site; Apache and Nginx as optional backends; Node.js and Python app sites |
-| Site manager | PHP, static, proxy, Node and Python sites; one-click WordPress install; Laravel-style public root |
+| Site manager | PHP, static, proxy, Node and Python sites; one-click WordPress, Laravel (Composer) and OpenCart installs; each project keeps its source in `website\` (Laravel is served from `website\public`) |
 | Databases | MySQL and MariaDB download and version choice, auto start (falls back to 3307 if 3306 is taken), one database per site, **Manage Databases** (add, edit, drop), configurable account that follows into every tool and `wp-config.php` |
 | Apps | phpMyAdmin, Adminer and AdminNeo picked up from the `apps` folder at `localhost/<folder>`, signed in automatically, with update and rollback from each official website |
 | Migration | Reuse PHP, MySQL and MariaDB builds found in Laragon and LocalWP |
-| Desktop app | Tray icon, English and Vietnamese interface, self-update from GitHub Releases |
+| MCP for AI | `rustamp mcp` lets Claude and other assistants browse schemas, run capped queries, import `.sql` files and read site logs without loading dumps; one-click setup, `.mcpb` extension and a Claude Code plugin, see [docs/MCP.md](docs/MCP.md) |
+| Mail | [Mailpit](https://mailpit.axllent.org/) installed and updated from the app, every PHP site's mail caught in an inbox shown inside the app; per site choose to keep mail here, also send to listed recipients, or send to everyone through your own SMTP account (Gmail, Brevo, Amazon SES or any server), with a connection test |
+| Cron | Scheduled tasks per project |
+| Logs | Live feed of requests, PHP, database, web server, apps and mail events, plus the raw log files |
+| Backups | Database backups with a mirror folder |
+| Desktop app | Live CPU / RAM / GPU / VRAM meter, tray icon, English and Vietnamese interface, self-update from GitHub Releases |
 
-Still planned: macOS and Linux, a CLI for everything the app does, MCP access for AI coding agents (scoped, read-only by default), a WordPress migration assistant, database backup and restore, Laravel project creation through Composer, and `.local` domains.
+Still planned: macOS and Linux, a CLI for everything the app does, a WordPress migration assistant, database restore from the backups, and Mail extras per site.
 
 ## Architecture
 
@@ -83,7 +88,8 @@ Everything listens on 127.0.0.1 only. The database account is passed to tools th
 - [x] Windows MVP with PHP and database management
 - [ ] WordPress tooling (one-click install is done; migration assistant is not)
 - [ ] macOS support and cross-platform runtime packaging
-- [ ] CLI, MCP integration and extended runtime support
+- [x] MCP integration, Logs, Cron and Mail
+- [ ] CLI for everything the app does and extended runtime support
 - [ ] Stable release and documentation
 
 ## License

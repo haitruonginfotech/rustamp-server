@@ -1,6 +1,7 @@
 //! RUSTAMP core: data model, validation and persistence. No networking here.
 
 pub mod control;
+pub mod logs;
 
 use std::{
     fs,
@@ -59,13 +60,24 @@ pub enum SiteKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {
-    /// Full host name, e.g. `nexrc.local`.
+    /// Full host name, e.g. `website.local`.
     pub domain: String,
     #[serde(flatten)]
     pub kind: SiteKind,
     /// Optional web server in front of PHP/static files: `nginx` or `apache`. None = the RUSTAMP gateway serves it directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// Switched off by the user: nothing runs for it (no PHP workers, no app) and it stays off across restarts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stopped: bool,
+    /// What happens to mail this site sends: `off` (kept in the local inbox only), `matching` (also passed on to the listed
+    /// recipients) or `all` (also passed on to every recipient). None = follow the default set on the Mail page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +111,31 @@ pub struct Config {
     /// Stored in plain text in config.json, like the data it protects: this server only listens on 127.0.0.1.
     #[serde(default)]
     pub db_pass: String,
+    /// The MCP server (`rustamp mcp`) may run statements that change data, and import .sql files. Off by default.
+    #[serde(default)]
+    pub mcp_write: bool,
+    /// Most rows one MCP query returns (0 = the built-in 200).
+    #[serde(default)]
+    pub mcp_rows: u32,
+    /// Databases outside this computer that `rustamp mcp` may query (a hosting account, a VPS...).
+    #[serde(default)]
+    pub mcp_conns: Vec<McpConn>,
+}
+
+/// A remote MySQL/MariaDB the MCP server can reach. Read-only unless `write`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpConn {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// The password, protected for this Windows user (see the daemon's `secret` module). Never sent to the UI or to an AI.
+    #[serde(default)]
+    pub pass: String,
+    #[serde(default)]
+    pub tls: bool,
+    #[serde(default)]
+    pub write: bool,
 }
 
 fn d_http() -> u16 { DEFAULT_HTTP_PORT }
@@ -121,6 +158,9 @@ impl Default for Config {
             db_engine: None,
             db_user: "root".into(),
             db_pass: String::new(),
+            mcp_write: false,
+            mcp_rows: 0,
+            mcp_conns: vec![],
         }
     }
 }
@@ -214,7 +254,7 @@ impl Config {
                 }
             }
         }
-        let site = Site { domain, kind, server: None };
+        let site = Site { domain, kind, server: None, stopped: false, mail: None };
         self.sites.push(site.clone());
         Ok(site)
     }
@@ -232,6 +272,53 @@ impl Config {
             Some(_) => return Err(Error::BadPath("web server must be gateway, nginx or apache".into())),
         }
         Ok(())
+    }
+
+    /// Switch a site off or on. Proxy sites run nothing of ours, so there is nothing to stop.
+    pub fn set_stopped(&mut self, domain: &str, stopped: bool) -> Result<()> {
+        let domain = normalize_domain(domain)?;
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        if matches!(s.kind, SiteKind::Proxy { .. }) {
+            return Err(Error::BadPath("a proxy site runs nothing in RUSTAMP, so it cannot be stopped".into()));
+        }
+        s.stopped = stopped;
+        Ok(())
+    }
+
+    /// Choose what happens to the mail a site sends: `off` | `matching` | `all`, or `default`/empty to follow the Mail page.
+    pub fn set_mail(&mut self, domain: &str, mode: Option<&str>) -> Result<()> {
+        let domain = normalize_domain(domain)?;
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        if !matches!(s.kind, SiteKind::Php { .. }) {
+            return Err(Error::BadPath("only PHP sites send mail through RUSTAMP".into()));
+        }
+        match mode {
+            None | Some("") | Some("default") => s.mail = None,
+            Some(x @ ("off" | "matching" | "all")) => s.mail = Some(x.to_string()),
+            Some(_) => return Err(Error::BadPath("mail mode must be default, off, matching or all".into())),
+        }
+        Ok(())
+    }
+
+    /// Serve a PHP or static site from another folder (e.g. a Laravel project's `public/` once it is installed).
+    pub fn set_root(&mut self, domain: &str, root: PathBuf) -> Result<()> {
+        let domain = normalize_domain(domain)?;
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        match &mut s.kind {
+            SiteKind::Php { root: r, .. } | SiteKind::Static { root: r } => *r = root,
+            _ => return Err(Error::BadPath("only PHP and static sites have a document root".into())),
+        }
+        Ok(())
+    }
+
+    /// Point a PHP site at another PHP build (`php_dir` holds php-cgi). The site restarts on it.
+    pub fn set_php_dir(&mut self, domain: &str, php_dir: PathBuf) -> Result<()> {
+        let domain = normalize_domain(domain)?;
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        match &mut s.kind {
+            SiteKind::Php { php_dir: cur, .. } => { *cur = php_dir; Ok(()) }
+            _ => Err(Error::BadPath("only PHP sites have a PHP version".into())),
+        }
     }
 
     /// Removes the site from RUSTAMP's registry only. Never touches files on disk.
@@ -290,13 +377,24 @@ mod tests {
 
     #[test]
     fn domains() {
-        assert_eq!(normalize_domain("NexRC").unwrap(), "nexrc.local");
+        assert_eq!(normalize_domain("Website").unwrap(), "website.local");
         assert_eq!(normalize_domain("old.test").unwrap(), "old.test");
         assert_eq!(normalize_domain("a.b.local").unwrap(), "a.b.local");
         assert!(normalize_domain("").is_err());
         assert!(normalize_domain("bad_name").is_err());
         assert!(normalize_domain("-x").is_err());
         assert!(normalize_domain("evil.com/../x").is_err());
+    }
+
+    #[test]
+    fn root_can_move_for_php_and_static_only() {
+        let c = &mut Config::default();
+        c.sites.push(Site { domain: "a.local".into(), kind: SiteKind::Php { root: "/x/website".into(), php_dir: "/p".into() }, server: None, stopped: false, mail: None });
+        c.sites.push(Site { domain: "b.local".into(), kind: SiteKind::Proxy { port: 1 }, server: None, stopped: false, mail: None });
+        c.set_root("a", "/x/website/public".into()).unwrap();
+        assert!(matches!(&c.sites[0].kind, SiteKind::Php { root, .. } if root.ends_with("public")));
+        assert!(c.set_root("b", "/y".into()).is_err());
+        assert!(matches!(c.set_root("nope", "/y".into()), Err(Error::NotFound(_))));
     }
 
     #[test]
