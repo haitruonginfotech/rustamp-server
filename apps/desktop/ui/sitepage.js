@@ -66,6 +66,7 @@ function siteCard(x) {
     ${row(t("Domain"), copyable(hostOf(x)))}
     ${x.root ? row(t("Document root"), copyable(x.root, { mono: true })) : ""}
     ${x.root ? row(t("Project folder"), copyable(projectDir(x.root), { mono: true })) : ""}
+    <div class="sfoot"><button type="button" class="linkdanger" data-action="site-remove" data-arg="${esc(x.domain)}">${esc(t("Remove this site…"))}</button></div>
   </section>`;
 }
 
@@ -140,7 +141,7 @@ function body(x, ui) {
   const tab = TABS(x).some((q) => q.id === ui.tab(x.domain)) ? ui.tab(x.domain) : "overview";
   const tabs = `<div class="stabs" role="tablist">${TABS(x).map((q) => `<button type="button" role="tab" aria-selected="${q.id === tab}" class="${q.id === tab ? "is-active" : ""}" data-action="site-tab" data-arg="${esc(x.domain + "|" + q.id)}">${esc(q.label)}</button>`).join("")}</div>`;
   const pane = tab === "php" ? sitePhpPane(x) : tab === "runtime" ? runtimeTab(x, ui) : tab === "database" ? databaseTab(x) : tab === "cron" ? cronSitePanel(x) : tab === "mail" ? mailSitePanel(x) : tab === "ssl" ? sslTab(x) : overviewTab(x, ui);
-  return `<div class="sitecard__body">${toolbar(x)}${tabs}<div class="spane" role="tabpanel">${pane}</div>${x.error ? `<p class="warn-text serr">${icon("alert", 15)} ${esc(x.error)}</p>` : ""}<div class="sfoot"><button type="button" class="linkdanger" data-action="site-remove" data-arg="${esc(x.domain)}">${esc(t("Remove this site…"))}</button></div></div>`;
+  return `<div class="sitecard__body">${toolbar(x)}${tabs}<div class="spane" role="tabpanel">${pane}</div>${x.error ? `<p class="warn-text serr">${icon("alert", 15)} ${esc(x.error)}</p>` : ""}</div>`;
 }
 
 /** rows: sites; open: Set of expanded domains; menu(x): the "..." menu; ui: { tab(domain), http, https, view }. */

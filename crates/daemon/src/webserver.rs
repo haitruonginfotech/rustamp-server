@@ -70,6 +70,11 @@ pub fn nginx_conf(base: &Path, prefix: &Path, sites: &[WebSite]) -> String {
     s
 }
 
+/// Folders above a document root (nearest first, never the drive root) whose .htaccess must be ignored.
+fn ancestors_above(root: &Path) -> Vec<String> {
+    root.ancestors().skip(1).filter(|a| a.parent().is_some()).take(8).map(fwd).collect()
+}
+
 pub fn apache_conf(base: &Path, prefix: &Path, sites: &[WebSite]) -> String {
     let p = fwd(prefix);
     let mut s = format!("ServerRoot \"{}\"\nServerName localhost\nPidFile \"{p}/logs/httpd.pid\"\nErrorLog \"{p}/logs/error.log\"\nLogLevel warn\nCustomLog \"{p}/logs/access.log\" \"%h %t \\\"%r\\\" %>s %b\"\nTimeout 300\nServerTokens Prod\n# php-cgi started by Apache on Windows gets no TEMP/TMP, so PHP could not store uploads (plugin/theme/media uploads failed).\nSetEnv TMP \"{p}/temp\"\nSetEnv TEMP \"{p}/temp\"\nSetEnv TMPDIR \"{p}/temp\"\n", fwd(base));
@@ -94,7 +99,10 @@ pub fn apache_conf(base: &Path, prefix: &Path, sites: &[WebSite]) -> String {
     s.push_str("DirectoryIndex index.php index.html index.htm\nSetEnvIf X-Forwarded-Proto https HTTPS=on\nSetEnvIf X-Forwarded-For \"^(.*)$\" REMOTE_ADDR_FWD=$1\n");
     for (i, w) in sites.iter().enumerate() {
         let root = fwd(&w.root);
-        s.push_str(&format!("Listen 127.0.0.1:{}\n<VirtualHost 127.0.0.1:{}>\n  ServerName {}\n  DocumentRoot \"{root}\"\n  <Directory \"{root}\">\n    Options FollowSymLinks\n    AllowOverride All\n    Require all granted\n    FallbackResource {fb}\n  </Directory>\n", w.port, w.port, w.domain, fb = if w.php_cgi.is_none() { "disabled" } else { "/index.php" }));
+        // A project folder above the document root (Laravel: website/ above website/public) may carry its own
+        // shared-hosting .htaccess; Apache would read it for every request and answer 500. Only the document root counts.
+        let above: String = ancestors_above(&w.root).iter().map(|a| format!("  <Directory \"{a}\">\n    AllowOverride None\n  </Directory>\n")).collect();
+        s.push_str(&format!("Listen 127.0.0.1:{}\n<VirtualHost 127.0.0.1:{}>\n  ServerName {}\n  DocumentRoot \"{root}\"\n  <Directory \"{root}\">\n    Options FollowSymLinks\n    AllowOverride All\n    Require all granted\n    FallbackResource {fb}\n  </Directory>\n{above}", w.port, w.port, w.domain, fb = if w.php_cgi.is_none() { "disabled" } else { "/index.php" }));
         if let Some(cgi) = &w.php_cgi {
             let dir = cgi.parent().map(fwd).unwrap_or_default();
             let name = cgi.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -171,5 +179,16 @@ mod tests {
     fn apache_gives_php_a_temp_folder() {
         let c = apache_conf(Path::new("/b"), Path::new("/data/conf/apache"), &[]);
         assert!(c.contains("SetEnv TEMP \"/data/conf/apache/temp\"") && c.contains("SetEnv TMP \"/data/conf/apache/temp\""), "{c}");
+    }
+
+    #[test]
+    fn apache_ignores_htaccess_above_the_document_root() {
+        let site = WebSite { domain: "a.local".into(), root: PathBuf::from("/www/a/website/public"), php: vec![], port: 1, php_cgi: None, scan_dir: None };
+        let c = apache_conf(Path::new("/b"), Path::new("/data/conf/apache"), &[site]);
+        for up in ["/www/a/website", "/www/a", "/www"] {
+            assert!(c.contains(&format!("<Directory \"{up}\">\n    AllowOverride None")), "{up}\n{c}");
+        }
+        assert!(c.contains("<Directory \"/www/a/website/public\">\n    Options FollowSymLinks\n    AllowOverride All"), "{c}");
+        assert!(!c.contains("<Directory \"/\">"), "{c}");
     }
 }

@@ -12,6 +12,7 @@ import { WIZ_ACTIONS, wizInput, wizSubmitEvent } from "./wizard.js";
 import { siteCards } from "./sitepage.js";
 import { PREVIEW_ACTIONS } from "./sitepreview.js";
 import { mcpPage, MCP_ACTIONS, loadMcp } from "./mcppage.js";
+import { composerPage, COMPOSER_ACTIONS, loadComposer } from "./composerpage.js";
 import { BACKUP_ACTIONS } from "./backuppanel.js";
 import { cronPage, CRON_ACTIONS, loadCron } from "./cronpage.js";
 import { mailPage, MAIL_ACTIONS, loadMail } from "./mailpage.js";
@@ -76,7 +77,7 @@ const saveSitesUi = () => { try { localStorage.setItem("rustamp.sites.ui", JSON.
 /* ---------- helpers ---------- */
 /** The Apps entry of the Stack menu: a dropdown (like Databases) listing what is installed in <root>\\apps. Hidden until the list is known. */
 const appsGroup = (n) => {
-  const children = appsNav();
+  const children = [...appsNav(), { id: "composer", label: "Composer", iconName: "composer" }]; // Composer lives in <root>\\apps\\composer too
   return children.length ? [{ ...n, label: t(n.label), children, open: state.navOpen.has("apps") }] : [];
 };
 const tail = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
@@ -383,7 +384,7 @@ function settingsPage() {
     PageSection({ title: t("Tray"), body: Card({ text: t("Closing the window keeps RUSTAMP running in the system tray so your sites stay up. Right-click the tray icon to quit for real.") }) });
 }
 
-const PAGES = { dashboard, sites: sitesPage, ports: portsPage, server: serverPage, php: () => phpPage(pageTitle), databases: () => databasesPage(pageTitle), mysql: mysqlPage, mariadb: mariadbPage, node: nodePage, python: pythonPage, logs: () => logsPage(pageTitle, sites()), cron: () => cronPage(pageTitle), mail: () => mailPage(pageTitle), mcp: () => mcpPage(pageTitle), updates: updatesPage, settings: settingsPage };
+const PAGES = { dashboard, sites: sitesPage, ports: portsPage, server: serverPage, php: () => phpPage(pageTitle), databases: () => databasesPage(pageTitle), mysql: mysqlPage, mariadb: mariadbPage, node: nodePage, python: pythonPage, logs: () => logsPage(pageTitle, sites()), cron: () => cronPage(pageTitle), composer: () => composerPage(pageTitle), mail: () => mailPage(pageTitle), mcp: () => mcpPage(pageTitle), updates: updatesPage, settings: settingsPage };
 
 /* ---------- actions ---------- */
 // Spinner on a button without re-rendering the page (the inputs keep what was typed). Returns the undo function.
@@ -510,7 +511,7 @@ const ACTIONS = {
   ...SITEPHP_ACTIONS,
   ...PREVIEW_ACTIONS,
   ...LOGS_ACTIONS,
-  ...MCP_ACTIONS, ...BACKUP_ACTIONS, ...CRON_ACTIONS, ...MAIL_ACTIONS,
+  ...MCP_ACTIONS, ...BACKUP_ACTIONS, ...CRON_ACTIONS, ...MAIL_ACTIONS, ...COMPOSER_ACTIONS,
   ...STACK_ACTIONS,
   ...WIZ_ACTIONS,
   ...DB_ACTIONS,
@@ -544,10 +545,11 @@ function go(page, focusPage = true) {
   if (page === "logs") startLogs();
   if (page === "mcp") loadMcp();
   if (page === "cron") loadCron();
+  if (page === "composer") loadComposer();
   if (page === "mail") loadMail();
   if (page === "dashboard") loadDash().then(() => renderPage(false));
   for (const n of NAV) if (n.children?.some((c) => c.id === page)) state.navOpen.add(n.id);
-  if (String(page).startsWith("app:")) state.navOpen.add("apps"); // open the group that holds the page
+  if (String(page).startsWith("app:") || page === "composer") state.navOpen.add("apps"); // open the group that holds the page
   render(true);
   if (page === "ports") loadPorts();
   if (page === "php") { loadPhp(); loadReleases(); }

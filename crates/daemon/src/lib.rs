@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod appinstall;
+pub mod composer;
 pub mod logapi;
 pub mod mcpapi;
 pub mod mcpinstall;

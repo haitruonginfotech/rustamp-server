@@ -201,6 +201,7 @@ const dur = (sec) => (sec >= 90 ? Math.round(sec / 60) + " " + t("min") : Math.m
 /** What the import is doing right now: starting the server, creating the database, then bytes read / total with speed and time left. */
 function importProgress(p, s) {
   if (s.phase === "starting") return p.progress("i", null, t("Starting the database server…"));
+  if (s.phase === "converting") return p.progress("i", null, t("The file is UTF-16 (made by a PowerShell redirect): converting it to UTF-8 first…"));
   if (s.phase === "creating") return p.progress("i", null, t("Creating the database…"));
   const total = s.bytes || 0, sent = s.sent || 0;
   if (!total) return p.progress("i", null, t("Importing…"));

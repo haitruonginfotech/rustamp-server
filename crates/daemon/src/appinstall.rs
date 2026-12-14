@@ -1,4 +1,4 @@
-//! One-click installers for Laravel (via Composer, which RUSTAMP keeps under `<root>/bin/composer`) and OpenCart.
+//! One-click installers for Laravel (via Composer, which RUSTAMP keeps under `<root>/apps/composer`) and OpenCart.
 //! Both install into the site's project folder `<project>/website`; Laravel is then served from `website/public`.
 use crate::phpman::{self, Job, Jobs};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ pub struct Opts {
     pub tmp: PathBuf,
     pub php_dir: PathBuf,
     pub composer_dir: PathBuf,
+    pub composer_home: PathBuf,
     pub site_url: String,
     pub db_name: String,
     pub db_host: String,
@@ -64,7 +65,7 @@ fn step(jobs: &Jobs, id: &str, state: &'static str) {
     phpman::set(jobs, id, |j| j.state = state);
 }
 
-fn quiet(mut c: Command) -> Command {
+pub fn quiet(mut c: Command) -> Command {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
@@ -81,8 +82,22 @@ fn tail(out: &std::process::Output) -> String {
     format!("{} … {}", t.chars().take(300).collect::<String>(), t.chars().skip(n - 350).collect::<String>())
 }
 
+/// Where Composer lives: `composer.phar` in `<root>/apps/composer` (next to phpMyAdmin), its cache and credentials
+/// (`COMPOSER_HOME`) in `<bin>/composer/home`, which the web server never serves. A phar from the older
+/// `<bin>/composer` location is moved over once.
+pub fn composer_dirs(cfg: &rustamp_core::Config) -> (PathBuf, PathBuf) {
+    let bin = cfg.bin_dir("php").parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cfg.bin_dir("php"));
+    let old = bin.join("composer");
+    let dir = cfg.root().join("apps").join("composer");
+    let (new_phar, old_phar) = (dir.join("composer.phar"), old.join("composer.phar"));
+    if !new_phar.is_file() && old_phar.is_file() && std::fs::create_dir_all(&dir).is_ok() && std::fs::rename(&old_phar, &new_phar).is_err() && std::fs::copy(&old_phar, &new_phar).is_ok() {
+        let _ = std::fs::remove_file(&old_phar);
+    }
+    (dir, old.join("home"))
+}
+
 /// composer.phar kept in RUSTAMP's own folder and verified against the checksum getcomposer.org publishes.
-async fn ensure_composer(dir: &Path) -> Result<PathBuf, String> {
+pub async fn ensure_composer(dir: &Path) -> Result<PathBuf, String> {
     let phar = dir.join("composer.phar");
     if std::fs::metadata(&phar).map(|m| m.len() > 500_000).unwrap_or(false) {
         return Ok(phar);
@@ -154,7 +169,7 @@ async fn laravel(jobs: &Jobs, id: &str, o: &Opts, php: &Path) -> Result<PathBuf,
         .args(["create-project", "--no-interaction", "--prefer-dist", "--no-ansi", "laravel/laravel"])
         .arg(&o.root)
         .current_dir(&o.tmp)
-        .env("COMPOSER_HOME", o.composer_dir.join("home"))
+        .env("COMPOSER_HOME", &o.composer_home)
         .env("COMPOSER_ALLOW_SUPERUSER", "1")
         .env("COMPOSER_NO_INTERACTION", "1");
     let out = tokio::time::timeout(Duration::from_secs(1500), quiet(c).output()).await.map_err(|_| "Composer took too long".to_string())?.map_err(|e| e.to_string())?;

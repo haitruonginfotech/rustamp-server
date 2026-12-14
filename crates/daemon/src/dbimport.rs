@@ -24,7 +24,7 @@ struct Job {
     started: Option<Instant>,
     secs: u64,
     error: String,
-    phase: &'static str, // starting | creating | importing
+    phase: &'static str, // starting | converting | creating | importing
     sent: Arc<AtomicU64>,
 }
 
@@ -86,7 +86,70 @@ fn phase(p: &'static str) {
     job().lock().unwrap().phase = p;
 }
 
+/// `Some(big_endian)` when the file starts with a UTF-16 byte order mark. PowerShell's `>` writes dumps this way and
+/// the MySQL client cannot read them.
+fn utf16_bom(file: &std::path::Path) -> Option<bool> {
+    use std::io::Read;
+    let mut b = [0u8; 2];
+    std::fs::File::open(file).ok()?.read_exact(&mut b).ok()?;
+    match b {
+        [0xFF, 0xFE] => Some(false),
+        [0xFE, 0xFF] => Some(true),
+        _ => None,
+    }
+}
+
+/// Streams a UTF-16 file into a UTF-8 one (the byte order mark is dropped).
+pub fn utf16_to_utf8(src: &std::path::Path, dst: &std::path::Path, big_endian: bool) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut r = std::fs::File::open(src)?;
+    let mut w = std::io::BufWriter::new(std::fs::File::create(dst)?);
+    let mut buf = vec![0u8; 1 << 20];
+    let (mut odd, mut hi): (Option<u8>, Option<u16>) = (None, None);
+    let mut first = true;
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let mut bytes: Vec<u8> = Vec::with_capacity(n + 1);
+        bytes.extend(odd.take());
+        bytes.extend_from_slice(&buf[..n]);
+        if bytes.len() % 2 == 1 {
+            odd = bytes.pop();
+        }
+        let mut units: Vec<u16> = Vec::with_capacity(bytes.len() / 2 + 1);
+        units.extend(hi.take());
+        units.extend(bytes.chunks_exact(2).map(|c| if big_endian { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }));
+        if first {
+            first = false;
+            if units.first() == Some(&0xFEFF) {
+                units.remove(0);
+            }
+        }
+        if units.last().is_some_and(|u| (0xD800..0xDC00).contains(u)) {
+            hi = units.pop();
+        }
+        let text: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')).collect();
+        w.write_all(text.as_bytes())?;
+    }
+    w.flush()
+}
+
 async fn run(d: &Arc<Daemon>, db: &str, file: &std::path::Path, create: bool, sent: Arc<AtomicU64>) -> Result<(), String> {
+    let Some(be) = utf16_bom(file) else { return import_into(d, db, file, create, sent).await };
+    phase("converting");
+    logs::info("database", "", &format!("{} is UTF-16 (PowerShell redirect); converting to UTF-8 first", file.display()));
+    let tmp = std::env::temp_dir().join(format!("rustamp-import-{}-{}.sql", std::process::id(), db.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>()));
+    let (src, dst) = (file.to_path_buf(), tmp.clone());
+    tokio::task::spawn_blocking(move || utf16_to_utf8(&src, &dst, be)).await.map_err(|e| e.to_string())?.map_err(|e| format!("could not convert the UTF-16 file: {e}"))?;
+    job().lock().unwrap().bytes = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    let res = import_into(d, db, &tmp, create, sent).await;
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
+async fn import_into(d: &Arc<Daemon>, db: &str, file: &std::path::Path, create: bool, sent: Arc<AtomicU64>) -> Result<(), String> {
     if d.db.lock().await.is_none() {
         crate::autostart_db(d).await;
     }
@@ -112,5 +175,31 @@ pub fn clear() {
     if j.state != "running" {
         j.state = "idle";
         j.error.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_dumps_are_converted() {
+        let dir = std::env::temp_dir().join(format!("rustamp-u16-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "-- dump\nCREATE TABLE t (n varchar(9));\nINSERT INTO t VALUES ('Tiếng Việt 😀');\n".repeat(40000);
+        for be in [false, true] {
+            let mut raw: Vec<u8> = if be { vec![0xFE, 0xFF] } else { vec![0xFF, 0xFE] };
+            for u in text.encode_utf16() {
+                raw.extend(if be { u.to_be_bytes() } else { u.to_le_bytes() });
+            }
+            let (a, b) = (dir.join("a.sql"), dir.join("b.sql"));
+            std::fs::write(&a, &raw).unwrap();
+            assert_eq!(utf16_bom(&a), Some(be));
+            utf16_to_utf8(&a, &b, be).unwrap();
+            assert_eq!(std::fs::read_to_string(&b).unwrap(), text, "be={be}");
+        }
+        std::fs::write(dir.join("c.sql"), "-- plain").unwrap();
+        assert_eq!(utf16_bom(&dir.join("c.sql")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -40,6 +40,8 @@ const ICONS = {
   terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4.5"/>',
   file: '<path d="M6 3h8.5L19 7.5V21H6zM14 3v5h5"/>',
   proxy: '<path d="M4 8h13M13 4l4 4-4 4M20 16H7M11 12l-4 4 4 4"/>',
+  composer: '<path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="m4 7 8 4 8-4M12 11v10"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   wordpress: '<circle cx="12" cy="12" r="9"/><path d="M6.5 8.5 10 18l2-5.5L14.2 18l3.3-9.5M5.5 8.5h4M13 8.5h4.5"/>',
   laravel: '<path d="m3 7 4.5 2.6v5.2L3 12.2zM7.5 9.6 12 7l4.5 2.6M7.5 14.8 12 17.4l4.5-2.6V9.6M16.5 9.6 21 7v5.2l-4.5 2.6M12 17.4V22"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',

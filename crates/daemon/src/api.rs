@@ -33,6 +33,11 @@ fn mcp_reply(r: Result<serde_json::Value, (StatusCode, String)>) -> Resp {
     }
 }
 
+/// `{"php": "<folder under bin/php>"}` of a request body; empty when absent (the daemon then picks the default PHP).
+fn php_of(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body).ok().and_then(|v| v["php"].as_str().map(String::from)).unwrap_or_default()
+}
+
 fn err(status: StatusCode, msg: impl ToString) -> Resp {
     json_resp(status, json!({ "error": msg.to_string() }))
 }
@@ -483,6 +488,16 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
             json_resp(StatusCode::OK, json!({ "jobs": jobs }))
         }
         (Method::POST, "/api/apps/install") => app_install_api(&d, &body).await,
+        (Method::GET, "/api/composer") => json_resp(StatusCode::OK, crate::composer::info(&d, &crate::logapi::param(&query, "php")).await),
+        (Method::GET, "/api/composer/latest") => json_resp(StatusCode::OK, crate::composer::latest(&d, &crate::logapi::param(&query, "php")).await),
+        (Method::POST, "/api/composer/install") => match crate::composer::install(&d, &php_of(&body)).await {
+            Ok(v) => json_resp(StatusCode::OK, v),
+            Err(e) => err(StatusCode::BAD_GATEWAY, e),
+        },
+        (Method::POST, "/api/composer/update") => match crate::composer::update(&d, &php_of(&body)).await {
+            Ok(v) => json_resp(StatusCode::OK, v),
+            Err(e) => err(StatusCode::BAD_GATEWAY, e),
+        },
         (Method::GET, "/api/phpmyadmin") => pma_status(&d).await,
         (Method::POST, "/api/phpmyadmin/install") => tool_install_api(&d, &serde_json::json!({ "kind": "phpmyadmin" })).await,
         (Method::POST, "/api/tools/install") | (Method::POST, "/api/tools/update") => tool_install_api(&d, &serde_json::from_slice(&body).unwrap_or_default()).await,
@@ -1351,7 +1366,8 @@ async fn app_install_api(d: &Arc<Daemon>, body: &[u8]) -> Resp {
         root: root.clone(),
         tmp: data.join(".downloads").join(format!("{app}-{domain}")),
         php_dir: php_dir.clone(),
-        composer_dir: data.join("composer"),
+        composer_dir: appinstall::composer_dirs(&cfg).0,
+        composer_home: appinstall::composer_dirs(&cfg).1,
         site_url: format!("https://{domain}{port}"),
         db_name: db_name.clone(),
         db_host: "127.0.0.1".into(),

@@ -7,6 +7,22 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-14
+
+### Added
+
+- **Composer** is now an app next to phpMyAdmin (Stack → Apps → Composer, kept in `apps\composer`): its card shows the version, looks for a newer one on getcomposer.org and updates it with one click, and you pick which PHP version runs it. Laravel installs use this same copy, so nothing has to be installed in Windows.
+
+### Changed
+
+- New app icon (installer, taskbar, tray and the docs images): the R with the lightning bolt in the neon style.
+
+### Fixed
+
+- Importing a `.sql` file that PowerShell saved as UTF-16 (`mysqldump ... > file.sql` in PowerShell) no longer fails with thousands of "unexpected beginning of statement" errors: the app converts it to UTF-8 first.
+- Choosing `D:\RUSTAMP-Server` with Browse in the installer no longer creates `D:\RUSTAMP-Server\RUSTAMP Server`: the installer now uses the folder you picked.
+- A Laravel project with its own `.htaccess` in the folder above `public/` (shared-hosting style) answered every page with a 500: Apache now ignores `.htaccess` files above the document root.
+
 ## [0.3.4] - 2026-12-11
 
 ### Added
@@ -75,7 +91,8 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - First milestone: the daemon, the unified gateway, the CLI and the desktop app, with the installer pipeline.
 
-[Unreleased]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.3.5...HEAD
+[0.3.5]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.0.2...v0.3.3
 [0.0.2]: https://github.com/haitruonginfotech/rustamp-server/compare/v0.0.1...v0.0.2

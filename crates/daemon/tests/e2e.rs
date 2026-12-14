@@ -419,7 +419,10 @@ async fn database_server_start_create_stop() {
     assert_eq!(api(18102, t, Method::POST, "/api/mcp/import", Some(imp("shop_1", &root.join("missing.sql"))), None).await.0, StatusCode::BAD_REQUEST);
     // the in-app import: background job, polled; creates the database when asked; bad requests are refused
     let dump2 = root.join("app dump.sql");
-    std::fs::write(&dump2, "CREATE TABLE imp2 (a INT);\nINSERT INTO imp2 VALUES (7),(8);\n").unwrap();
+    // written as UTF-16 with a byte order mark, like a PowerShell `>` redirect: the app converts it before importing
+    let mut raw16 = vec![0xFFu8, 0xFE];
+    for u in "CREATE TABLE imp2 (a INT);\nINSERT INTO imp2 VALUES (7),(8);\n".encode_utf16() { raw16.extend(u.to_le_bytes()); }
+    std::fs::write(&dump2, raw16).unwrap();
     assert_eq!(api(18102, t, Method::POST, "/api/db/import", Some(json!({"database": "bad`name", "file": &dump2})), None).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(api(18102, t, Method::POST, "/api/db/import", Some(json!({"database": "shop_1", "file": root.join("missing.sql")})), None).await.0, StatusCode::BAD_REQUEST);
     let (s, v) = api(18102, t, Method::POST, "/api/db/import", Some(json!({"database": "app_made", "file": &dump2})), None).await;
@@ -1554,4 +1557,41 @@ async fn mail_is_caught_and_passed_on_only_when_asked() {
     assert!(s == StatusCode::OK && v["running"] == false && v["enabled"] == false, "{v}");
     assert!([18125, 18126, 18127, 18128].iter().all(|p| std::net::TcpStream::connect(("127.0.0.1", *p)).is_err()), "every mail port is free again");
     for tk in running.tasks { tk.abort(); }
+}
+
+/// Composer as an app next to phpMyAdmin: a fake `php` stands in, so no network and no real Composer is needed.
+#[tokio::test]
+async fn composer_app_shows_its_version_and_updates() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("data20");
+    let root = tmp("root20");
+    let phpd = root.join("bin").join("php").join("php-8.3.6-linux");
+    std::fs::create_dir_all(&phpd).unwrap();
+    let fake = phpd.join("php");
+    std::fs::write(&fake, "#!/bin/sh\ncase \"$2\" in\n  --version) echo \"Composer version 2.8.0 2025-01-01 10:00:00\" ;;\n  self-update) echo \"Upgrading to 2.9.0\"; echo \"$COMPOSER_HOME\" > \"$(dirname \"$1\")/ran.txt\" ;;\n  *) exit 3 ;;\nesac\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // a phar from the older bin/composer location
+    std::fs::create_dir_all(root.join("bin").join("composer")).unwrap();
+    std::fs::write(root.join("bin").join("composer").join("composer.phar"), vec![b'x'; 600_000]).unwrap();
+    let cfg = Config { http_port: 18097, https_port: 18462, control_port: 18120, db_port: 18320, data_root: Some(root.clone()), ..Config::default() };
+    rustamp_core::save(&dir, &cfg).unwrap();
+    let running = rustamp_daemon::start(&dir).await.unwrap();
+    let t = running.daemon.token.clone();
+    let t = t.as_str();
+    let (s, v) = api(18120, t, Method::POST, "/api/sites", Some(json!({"domain": "cp", "kind": "php", "php_dir": phpd})), None).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+
+    let (_, v) = api(18120, t, Method::GET, "/api/composer", None, None).await;
+    assert_eq!(v["installed"], true, "{v}");
+    assert_eq!(v["version"], "2.8.0", "{v}");
+    // the phar moved next to phpMyAdmin; its cache and credentials stay outside the served apps folder
+    assert!(root.join("apps").join("composer").join("composer.phar").is_file(), "{v}");
+    assert!(!root.join("bin").join("composer").join("composer.phar").exists(), "{v}");
+    assert!(v["path"].as_str().unwrap().replace('\\', "/").contains("apps/composer/composer.phar"), "{v}");
+    assert!(!v["home"].as_str().unwrap().replace('\\', "/").contains("/apps/"), "{v}");
+
+    let (s, v) = api(18120, t, Method::POST, "/api/composer/update", None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let ran = std::fs::read_to_string(root.join("apps").join("composer").join("ran.txt")).unwrap();
+    assert!(ran.replace('\\', "/").contains("bin/composer/home"), "{ran}");
 }

@@ -2,6 +2,22 @@
 !macro NSIS_HOOK_PREINSTALL
   nsExec::Exec 'taskkill /F /T /IM rustampd.exe'
   Pop $0
+
+  ; Browse appends the product name: D:\RUSTAMP-Server became D:\RUSTAMP-Server\RUSTAMP Server.
+  ; When the parent folder is already called RUSTAMP-Server, install straight into it.
+  StrLen $1 "\RUSTAMP Server"
+  StrCpy $2 $INSTDIR "" -$1
+  ${If} $2 == "\RUSTAMP Server"
+    StrLen $3 $INSTDIR
+    IntOp $3 $3 - $1
+    StrCpy $4 $INSTDIR $3
+    StrLen $5 "\RUSTAMP-Server"
+    StrCpy $6 $4 "" -$5
+    ${If} $6 == "\RUSTAMP-Server"
+      StrCpy $INSTDIR $4
+      SetOutPath $INSTDIR
+    ${EndIf}
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
