@@ -95,14 +95,22 @@ pub async fn start(dir: &Path) -> Result<Running, Box<dyn std::error::Error>> {
     let ctl_l = bind_loopback(control).map_err(|e| format!("{}: {e}", describe(control, "control API")))?;
 
     daemon.reconcile().await;
+    // Like Laragon: sites are not served until the database and mail (when enabled) are up, so a page never meets a
+    // database that is still starting. The web server and PHP workers are already running after `reconcile`.
+    daemon.router().set_starting(true);
     spawn_gateway(&daemon, http_l, https_l, https);
     let tasks = vec![tokio::spawn(api::serve(ctl_l, daemon.clone())), {
         let d = daemon.clone();
-        tokio::spawn(async move { autostart_db(&d).await })
-    }, tokio::spawn(cron::scheduler(daemon.clone())), {
-        let d = daemon.clone();
-        tokio::spawn(async move { mailman::autostart(&d).await })
-    }];
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(180), async {
+                tokio::join!(autostart_db(&d), mailman::autostart(&d));
+            })
+            .await;
+            d.router().set_starting(false);
+            rustamp_core::logs::info("system", "", &format!("all enabled services are up ({} s)", started.elapsed().as_secs()));
+        })
+    }, tokio::spawn(cron::scheduler(daemon.clone()))];
     Ok(Running { daemon, tasks })
 }
 

@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, RwLock},
 };
 
 use crate::fastcgi::FcgiPool;
@@ -30,9 +30,16 @@ pub fn is_local_host(h: &str) -> bool {
 
 /// Host → backend table. Cheap to clone; supports atomic hot reload.
 #[derive(Clone, Default)]
-pub struct Router(Arc<RwLock<HashMap<String, Backend>>>, Arc<RwLock<Vec<Mount>>>);
+pub struct Router(Arc<RwLock<HashMap<String, Backend>>>, Arc<RwLock<Vec<Mount>>>, Arc<AtomicBool>);
 
 impl Router {
+    /// While true every request gets a "starting" page: the database, PHP and mail are still coming up.
+    pub fn set_starting(&self, on: bool) {
+        self.2.store(on, Ordering::SeqCst);
+    }
+    pub fn is_starting(&self) -> bool {
+        self.2.load(Ordering::SeqCst)
+    }
     pub fn set(&self, host: &str, b: Backend) {
         self.0.write().unwrap().insert(host.to_ascii_lowercase(), b);
     }

@@ -59,7 +59,7 @@ export function composerPage(pageTitle) {
     ${status}
     <div class="tool__actions">${acts}</div>
   </div></div>
-  <p class="muted tool__foot">${esc(t("To run Composer commands, use Composer in a terminal. The Laravel installer uses this same copy."))}</p>`;
+  <p class="muted tool__foot">${esc(t("Composer runs only inside RUSTAMP. Creating a Laravel site uses this copy to download its packages; nothing is installed in Windows."))}</p>`;
   return head + body;
 }
 

@@ -22,7 +22,11 @@ export async function loadDb() {
 export const loadApps = () => loadPma();
 
 async function loadPma() {
-  try { PMA.info = await api("GET", "/api/phpmyadmin"); PMA.err = ""; } catch (e) { PMA.err = String(e); }
+  try { PMA.info = await api("GET", "/api/phpmyadmin"); PMA.err = ""; PMA.tries = 0; } catch (e) {
+    PMA.err = String(e);
+    // the daemon may still be starting: ask again a few times so the Apps menu does not stay empty
+    if (!PMA.info && (PMA.tries = (PMA.tries || 0) + 1) <= 8) setTimeout(loadPma, 2500);
+  }
   const jobs = PMA.info?.jobs || [];
   const running = new Set(jobs.filter((j) => !["done", "error"].includes(j.state)).map((j) => j.id));
   for (const id of PMA.busy) {

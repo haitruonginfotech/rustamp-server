@@ -92,7 +92,7 @@ function sitePill(x) {
 /* ---------- shell ---------- */
 function renderChrome() {
   const st = state.status;
-  const up = state.daemon === "up";
+  const up = state.daemon === "up" && !state.status?.starting;
   const u = state.update;
   // Two pills instead of five: one for the services, one for the ports; the update pill only shows when there is something to do.
   const down = state.daemon === "down";
@@ -545,7 +545,7 @@ function go(page, focusPage = true) {
   if (page === "logs") startLogs();
   if (page === "mcp") loadMcp();
   if (page === "cron") loadCron();
-  if (page === "composer") loadComposer();
+  if (page === "composer") { loadComposer(); if (!appsNav().length) loadDb(); }
   if (page === "mail") loadMail();
   if (page === "dashboard") loadDash().then(() => renderPage(false));
   for (const n of NAV) if (n.children?.some((c) => c.id === page)) state.navOpen.add(n.id);
@@ -575,11 +575,31 @@ async function loadPorts(manual = true) {
   } catch (e) { state.ports = state.ports || []; if (manual) toast(String(e), "bad"); }
   if (["ports", "mysql", "mariadb"].includes(state.page)) renderPage(manual); // polling never replaces an open menu
 }
+// Like Laragon: while the daemon is still bringing up the database and mail, nothing else can be used. A blocking card
+// says so, and the status is polled faster until everything is up.
+let bootTimer = null;
+function syncBootGate() {
+  const on = state.daemon === "up" && !!state.status?.starting;
+  let el = $("boot-gate");
+  if (on && !el) {
+    el = document.createElement("div");
+    el.id = "boot-gate";
+    el.className = "ov";
+    el.setAttribute("role", "alertdialog");
+    el.setAttribute("aria-live", "polite");
+    el.setAttribute("aria-label", t("Starting services…"));
+    el.innerHTML = `<div class="ov__card"><div class="ov__head"><div class="ov__badge"><span class="spin" aria-hidden="true"></span></div><div><h2 class="ov__title">${esc(t("Starting services…"))}</h2><p class="subtle">${esc(t("The web server, PHP and the database are starting. You can use RUSTAMP in a few seconds."))}</p></div></div></div>`;
+    document.body.appendChild(el);
+  } else if (!on && el) el.remove();
+  if (on && !bootTimer) bootTimer = setInterval(() => refresh(false), 1200);
+  else if (!on && bootTimer) { clearInterval(bootTimer); bootTimer = null; loadDb(); }
+}
 async function refresh(force = false) {
   try {
     state.status = await invoke("status");
     state.daemon = "up";
   } catch (e) { state.daemon = "down"; state.daemonMsg = String(e); }
+  syncBootGate();
   render(force);
   if (state.page === "ports" && !force) loadPorts(false);
   if (state.page === "php" && (!force || phpBusy())) loadPhp(false);

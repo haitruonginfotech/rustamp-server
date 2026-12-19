@@ -7,6 +7,18 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-19
+
+### Changed
+- Startup now waits for the database and mail before anything is served, like Laragon: sites show a "starting" page that reloads itself, and the app shows a "Starting services…" card instead of letting you in early (no more MySQL connection errors in the first minute).
+
+- The Windows app now starts as Administrator (one UAC prompt per launch), like Laragon, so the hosts file is updated for every new site without further prompts.
+
+### Fixed
+
+- Home screen: the Apps menu no longer stays empty when the daemon is still starting; it retries.
+- Hosts update errors now name the missing sites and show the exact command to run in an Administrator PowerShell.
+
 ## [0.3.5] - 2026-12-14
 
 ### Added

@@ -968,6 +968,7 @@ async fn status(d: &Arc<Daemon>) -> Resp {
             "version": env!("CARGO_PKG_VERSION"),
             "api": rustamp_core::control::API_LEVEL,
             "uptime_secs": d.started.elapsed().as_secs(),
+            "starting": d.router().is_starting(),
             "http_port": cfg.http_port,
             "https_port": cfg.https_port,
             "control_port": cfg.control_port,

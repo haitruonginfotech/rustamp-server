@@ -88,6 +88,9 @@ async fn route(req: Request<Incoming>, router: Router, peer: SocketAddr, https_p
         .or_else(|| req.uri().authority().map(|a| a.to_string()))
         .unwrap_or_default();
     let host = host_hdr.rsplit_once(':').map(|(h, _)| h).unwrap_or(&host_hdr).to_ascii_lowercase();
+    if router.is_starting() {
+        return Ok(crate::starting_page());
+    }
     if let Some(m) = router.mount_for(&host, req.uri().path()) {
         return Ok(serve_mount(m, req, peer, &host, https_port, true).await);
     }
@@ -140,6 +143,9 @@ pub async fn serve_http_redirect(listener: TcpListener, https_port: u16, router:
             let svc = service_fn(move |req: Request<Incoming>| { let router = router.clone(); async move {
                 let hh = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
                 let local = hh.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h).unwrap_or(&hh).to_ascii_lowercase();
+                if router.is_starting() {
+                    return Ok::<_, hyper::Error>(crate::starting_page());
+                }
                 if let Some(m) = router.mount_for(&local, req.uri().path()) {
                     return Ok::<_, hyper::Error>(serve_mount(m, req, peer, &local, listener_port, false).await);
                 }

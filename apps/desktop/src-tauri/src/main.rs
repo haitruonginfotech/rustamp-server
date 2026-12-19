@@ -356,7 +356,14 @@ async fn apply_hosts(only_if_needed: Option<bool>) -> Result<String, String> {
         if hosts_ok(&cli, &domains) {
             Ok("hosts file updated (RUSTAMP block only); later changes need no prompt".into())
         } else {
-            Err(format!("the elevated step ran but the hosts file still does not list every site{}", if out.is_empty() { String::new() } else { format!(": {out}") }))
+            // Say which sites are still missing, and what the elevated step printed (empty output usually means UAC was cancelled
+            // or security software blocked the write).
+            let hosts_txt = std::fs::read_to_string(std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\drivers\etc\hosts")).unwrap_or_default();
+            let missing: Vec<&str> = domains.split(',').filter(|d| !d.is_empty() && !hosts_txt.contains(&format!("127.0.0.1 {d}"))).collect();
+            let why = if out.is_empty() { "the elevated step printed nothing (UAC cancelled, or antivirus blocked the hosts file?)".to_string() } else { out };
+            // Never leave the user stuck: the exact command to paste into an Administrator PowerShell.
+            let cmd = format!("& \"{}\" hosts --apply --domains \"{}\"", cli.display(), domains);
+            Err(format!("the elevated step ran but the hosts file still does not list every site (missing: {}): {why}. Run this in an Administrator PowerShell: {cmd}", if missing.is_empty() { "block differs".to_string() } else { missing.join(", ") }))
         }
     })
     .await
