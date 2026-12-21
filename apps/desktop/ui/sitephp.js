@@ -4,6 +4,7 @@ import { esc, icon, toast } from "./components.js";
 import { t } from "./i18n.js";
 import { ctx, api } from "./ctx.js";
 import { tzControl } from "./tzfield.js";
+import { withProgress } from "./busy.js";
 
 const SP = { by: {}, sub: {}, q: "" }; // by: phpId -> { ext, settings, ini, path, err }
 const norm = (p) => String(p || "").replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
@@ -125,7 +126,9 @@ export const SITEPHP_ACTIONS = {
     try { await api("PUT", `/api/php/${id}/settings`, { settings }); Object.assign(cache(id).settings || {}, settings); msg(t("Saved. Restart sites to apply."), true); toast(t("PHP settings saved")); } catch (e) { msg(String(e), false); }
   },
   "sp-ini-save": async (id) => {
-    try { const v = document.getElementById("sp-ini").value; await api("PUT", `/api/php/${id}/ini`, { content: v }); cache(id).ini = v; cache(id).settings = undefined; cache(id).ext = undefined; msg(t("Saved. Restart sites to apply."), true); toast(t("php.ini saved")); } catch (e) { msg(String(e), false); }
+    const v = document.getElementById("sp-ini").value;
+    const r = await withProgress({ title: t("Saving php.ini"), subtitle: cache(id).path || "", steps: [{ id: "w", label: t("Write php.ini") }], delay: 0, minMs: 600 }, async (p) => { p.start("w"); await api("PUT", `/api/php/${id}/ini`, { content: v }); p.done("w"); });
+    if (r.ok) { cache(id).ini = v; cache(id).settings = undefined; cache(id).ext = undefined; msg(t("Saved. Restart sites to apply."), true); toast(t("php.ini saved")); } else msg(r.error, false);
   },
 };
 

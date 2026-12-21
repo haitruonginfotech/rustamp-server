@@ -26,7 +26,7 @@
 
 > **Stop fighting ports. Start building.**
 
-**Project status: alpha, Windows first (v0.3.9).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
+**Project status: alpha, Windows first (v0.3.11).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
 
 ## Why RUSTAMP?
 

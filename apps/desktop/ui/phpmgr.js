@@ -225,7 +225,9 @@ export const PHP_ACTIONS = {
   },
   "ini-save": async () => {
     const d = S.detail; if (!d) return;
-    try { await api("PUT", `/api/php/${d.id}/ini`, { content: document.getElementById("ini-text").value }); msg(t("Saved. Restart sites to apply."), true); toast(t("php.ini saved")); } catch (e) { msg(String(e), false); }
+    const content = document.getElementById("ini-text").value;
+    const r = await withProgress({ title: t("Saving php.ini"), subtitle: d.path || "", steps: [{ id: "w", label: t("Write php.ini") }], delay: 0, minMs: 600 }, async (p) => { p.start("w"); await api("PUT", `/api/php/${d.id}/ini`, { content }); p.done("w"); });
+    if (r.ok) { msg(t("Saved. Restart sites to apply."), true); toast(t("php.ini saved")); } else msg(r.error, false);
   },
   "pd-save": async () => {
     const m = pdMsg;

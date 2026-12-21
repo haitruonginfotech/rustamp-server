@@ -95,6 +95,13 @@ pub async fn start(dir: &Path) -> Result<Running, Box<dyn std::error::Error>> {
     let http_l = bind_loopback(http).map_err(|e| format!("{}: {e}", describe(http, "HTTP")))?;
     let ctl_l = bind_loopback(control).map_err(|e| format!("{}: {e}", describe(control, "control API")))?;
 
+    // Every PHP gets the CA bundle (curl.cainfo / openssl.cafile) before any worker starts, so https:// calls from PHP verify.
+    {
+        let c = daemon.config().await;
+        for i in phpman::installed(&c.bin_dir("php"), None) {
+            let _ = phpman::ensure_ini(&i.dir);
+        }
+    }
     daemon.reconcile().await;
     // Like Laragon: sites are not served until the database and mail (when enabled) are up, so a page never meets a
     // database that is still starting. The web server and PHP workers are already running after `reconcile`.

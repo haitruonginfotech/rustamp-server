@@ -5,7 +5,7 @@
 // The overlay only appears when the action takes longer than `delay` ms, so quick actions do not flash it.
 import { openProgress } from "./progress.js";
 
-export async function withProgress({ title, subtitle = "", steps, delay = 300 }, fn) {
+export async function withProgress({ title, subtitle = "", steps, delay = 300, minMs = 0 }, fn) {
   const log = [];            // what the caller reported so far, replayed when the overlay finally opens
   let ov = null, warned = false, active = [];
   const open = () => {
@@ -13,7 +13,7 @@ export async function withProgress({ title, subtitle = "", steps, delay = 300 },
     ov = openProgress({ title, subtitle, steps });
     for (const [m, a] of log) ov[m](...a);
   };
-  const timer = setTimeout(open, delay);
+  const timer = setTimeout(open, delay), t0 = Date.now();
   const rec = (m) => (...a) => {
     if (m === "start") active.push(a[0]);
     if (m === "done" || m === "warn" || m === "skip") active = active.filter((x) => x !== a[0]);
@@ -24,6 +24,7 @@ export async function withProgress({ title, subtitle = "", steps, delay = 300 },
   try {
     const value = await fn(p);
     clearTimeout(timer);
+    if (ov && !warned && minMs > Date.now() - t0) await new Promise((r) => setTimeout(r, minMs - (Date.now() - t0)));
     if (ov) { if (warned) ov.finish(""); else ov.close(); }
     return { ok: true, value };
   } catch (e) {

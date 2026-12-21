@@ -20,6 +20,7 @@ import { dashNumbers, dashCharts, quickLinks, loadDash, loadRes, resPanel, resMe
 import { logsPage, LOGS_ACTIONS, logsInput, logsAfterRender, startLogs, stopLogs } from "./logspage.js";
 import { removeSiteDialog } from "./removesite.js";
 import { withProgress } from "./busy.js";
+import "./inifind.js";
 
 const invoke = tauriInvoke;
 const $ = (id) => document.getElementById(id);

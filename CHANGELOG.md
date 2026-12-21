@@ -7,6 +7,17 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-21
+
+### Changed
+- php.ini editor: Ctrl+F now searches inside the text box (find bar with next/previous, Enter/F3, Esc) instead of the window's own find box.
+- Saving php.ini shows the progress overlay, so you can see it is working.
+
+## [0.3.10] - 2026-12-21
+
+### Fixed
+- PHP: HTTPS from PHP (cURL/openssl) no longer fails with "unable to get local issuer certificate (20)" — RUSTAMP now ships a CA bundle to `conf/cacert.pem` and sets `curl.cainfo` / `openssl.cafile` in every installed PHP's php.ini (an existing valid path is kept).
+
 ## [0.3.9] - 2026-12-21
 
 ### Fixed

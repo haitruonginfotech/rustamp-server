@@ -407,6 +407,7 @@ pub fn ensure_ini(dir: &Path) -> std::io::Result<PathBuf> {
 pub fn ensure_ini_with(dir: &Path, defaults: &std::collections::BTreeMap<String, String>) -> std::io::Result<PathBuf> {
     let ini = dir.join("php.ini");
     if ini.is_file() {
+        ensure_ca(dir);
         return Ok(ini);
     }
     let src = ["php.ini-development", "php.ini-production"].iter().map(|n| dir.join(n)).find(|p| p.is_file());
@@ -424,7 +425,41 @@ pub fn ensure_ini_with(dir: &Path, defaults: &std::collections::BTreeMap<String,
         }
     }
     std::fs::write(&ini, text)?;
+    ensure_ca(dir);
     Ok(ini)
+}
+
+/// Mozilla's CA bundle (curl.se/ca/cacert.pem). PHP on Windows ships without one, so cURL and openssl fail with
+/// "unable to get local issuer certificate" on every https:// call (updates, licence checks, payment and API calls).
+const CA_BUNDLE: &[u8] = include_bytes!("../assets/cacert.pem");
+
+/// `<root>` of a PHP folder `<root>/bin/php/<build>`.
+fn root_of(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors().find(|p| p.file_name().is_some_and(|n| n == "bin")).and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+/// Write `<root>/conf/cacert.pem` once and point `curl.cainfo` and `openssl.cafile` at it, unless the ini already names
+/// a bundle that exists. Returns true when php.ini changed.
+pub fn ensure_ca(dir: &Path) -> bool {
+    let Some(root) = root_of(dir) else { return false };
+    let ca = root.join("conf").join("cacert.pem");
+    if !ca.is_file() {
+        let _ = std::fs::create_dir_all(root.join("conf"));
+        if std::fs::write(&ca, CA_BUNDLE).is_err() {
+            return false;
+        }
+    }
+    let ini = dir.join("php.ini");
+    let Ok(text) = std::fs::read_to_string(&ini) else { return false };
+    let want = ca.to_string_lossy().replace('\\', "/");
+    let mut t = text.clone();
+    for key in ["curl.cainfo", "openssl.cafile"] {
+        let cur = get_ini_value(&t, key).unwrap_or_default();
+        if cur.is_empty() || !Path::new(&cur).is_file() {
+            t = set_ini_key(&t, key, &format!("\"{want}\""));
+        }
+    }
+    t != text && std::fs::write(&ini, t).is_ok()
 }
 
 fn key_of(line: &str) -> Option<(&str, &str, bool)> {
@@ -692,5 +727,27 @@ mod tests {
         ensure_ini(&d).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine=1\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ca_bundle_is_written_and_wired_into_php_ini() {
+        let root = std::env::temp_dir().join(format!("rustamp-ca-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let php = root.join("bin").join("php").join("php-8.2.0");
+        std::fs::create_dir_all(&php).unwrap();
+        std::fs::write(php.join("php.ini"), ";curl.cainfo =\n;openssl.cafile=\nmemory_limit = 128M\n").unwrap();
+        assert!(ensure_ca(&php));
+        let t = std::fs::read_to_string(php.join("php.ini")).unwrap();
+        let ca = get_ini_value(&t, "curl.cainfo").unwrap();
+        assert!(ca.ends_with("conf/cacert.pem") && Path::new(&ca).is_file());
+        assert_eq!(get_ini_value(&t, "openssl.cafile").as_deref(), Some(ca.as_str()));
+        assert!(!ensure_ca(&php), "second run changes nothing");
+        // a bundle the user already points at (and that exists) is left alone
+        let mine = root.join("mine.pem");
+        std::fs::write(&mine, "x").unwrap();
+        std::fs::write(php.join("php.ini"), format!("curl.cainfo=\"{}\"\n", mine.display())).unwrap();
+        ensure_ca(&php);
+        assert_eq!(get_ini_value(&std::fs::read_to_string(php.join("php.ini")).unwrap(), "curl.cainfo").unwrap(), mine.display().to_string());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
