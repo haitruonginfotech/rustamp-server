@@ -3,13 +3,24 @@ import { esc, icon, toast, Chips } from "./components.js";
 import { t } from "./i18n.js";
 import { ctx, api } from "./ctx.js";
 
-const MCP = { info: null, err: "", client: "code", busy: false, form: null, test: {}, inst: null, working: "", note: {} };
+const MCP = { info: null, err: "", client: "code", busy: false, form: null, test: {}, inst: null, working: "", note: {}, tab: "connection", tools: null, apps: null, act: null, filter: { app: "", tool: "", bad: false }, timer: 0 };
 const EMPTY = { name: "", host: "", port: "3306", user: "", password: "", tls: false, write: false, editing: false };
 
 export async function loadMcp() {
   try { MCP.info = await api("GET", "/api/mcp"); MCP.err = ""; } catch (e) { MCP.err = String(e); }
   ctx.rerender(true);
   loadInstall();
+  loadLive();
+  if (!MCP.timer) MCP.timer = setInterval(() => { if (ctx.state?.page !== "mcp") { clearInterval(MCP.timer); MCP.timer = 0; return; } loadLive(true); }, 5000);
+}
+/** Connected apps, tool switches and the activity log. Re-read every 5 s while the page is open. */
+async function loadLive(quiet = false) {
+  const q = new URLSearchParams({ limit: "300", client: MCP.filter.app, tool: MCP.filter.tool, errors: MCP.filter.bad ? "1" : "0" });
+  try {
+    const [apps, tools, act] = await Promise.all([api("GET", "/api/mcp/clients"), api("GET", "/api/mcp/tools"), api("GET", "/api/mcp/activity?" + q)]);
+    MCP.apps = apps.clients; MCP.tools = tools.tools; MCP.act = act;
+  } catch (e) { if (!quiet) toast(String(e), "bad"); }
+  if (!(quiet && MCP.form)) ctx.rerender(true);
 }
 /** Which AI apps already have RUSTAMP. Slow when Claude Code is asked, so it never blocks the page. */
 async function loadInstall() {
@@ -87,8 +98,77 @@ export function mcpPage(pageTitle) {
   const tb = `<section class="mcp__sec"><h4>${icon("terminal", 15)}${esc(t("Other databases: Google MCP Toolbox"))}</h4>
     <p class="subtle sp-note">${esc(t("For databases RUSTAMP does not speak (PostgreSQL, BigQuery, Cloud SQL…), run Google's MCP Toolbox next to this server. Download toolbox.exe from github.com/googleapis/mcp-toolbox, then add it the same way (replace the path and the database type; the connection variables are listed in the project's Prebuilt Tools Reference).")) }</p>
     <div class="mcp__code"><pre>${esc(`claude mcp add toolbox -- "C:\\tools\\toolbox.exe" --prebuilt=postgres --stdio`)}</pre><button type="button" class="cv__b" data-action="site-copy" data-arg="${esc(`claude mcp add toolbox -- "C:\\tools\\toolbox.exe" --prebuilt=postgres --stdio`)}" title="${esc(t("Copy"))}" aria-label="${esc(t("Copy"))}">${icon("copy", 14)}</button></div></section>`;
-  const tools = `<section class="mcp__sec"><h4>${icon("runtimes", 15)}${esc(t("What the assistant can do"))}</h4><div class="mcp__tools">${TOOLS.map(([n, d]) => `<div class="mcp__tool"><code>${esc(n)}</code><span>${esc(t(d))}</span></div>`).join("")}</div></section>`;
-  return head + `<div class="mcp">${connect}${access}${remote}${tools}${tb}</div>`;
+  return head + tabBar() + `<div class="mcp">${MCP.tab === "tools" ? toolsTab() : MCP.tab === "activity" ? activityTab() : appsSec() + connect + access + remote + tb}</div>`;
+}
+
+
+const TABS = () => [["connection", t("Connection"), "link"], ["tools", t("Tools"), "runtimes"], ["activity", t("Activity"), "logs"]];
+function tabBar() {
+  const n = (MCP.apps || []).filter((a) => a.status === "connected").length;
+  return `<div class="stabs mcp__tabs" role="tablist">${TABS().map(([id, label]) => `<button type="button" role="tab" aria-selected="${MCP.tab === id}" class="${MCP.tab === id ? "is-active" : ""}" data-action="mcp-tab" data-arg="${id}">${esc(label)}${id === "connection" && n ? `<span class="mcp__n">${n}</span>` : ""}${id === "tools" && MCP.tools ? `<span class="mcp__n mcp__n--mut">${MCP.tools.filter((x) => x.enabled).length}/${MCP.tools.length}</span>` : ""}</button>`).join("")}</div>`;
+}
+const when = (ms) => { try { return new Date(ms).toLocaleString(); } catch { return ""; } };
+const ago = (ms) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return t("just now");
+  if (s < 3600) return t("{n} min ago").replace("{n}", Math.round(s / 60));
+  if (s < 86400) return t("{n} h ago").replace("{n}", Math.round(s / 3600));
+  return t("{n} days ago").replace("{n}", Math.round(s / 86400));
+};
+const STATUS = { connected: ["is-ok", "Connected"], idle: ["", "Not running"], signed_out: ["is-bad", "Signed out"] };
+
+/** "Connected apps": every AI app that started rustamp mcp, with its state. */
+function appsSec() {
+  const rows = MCP.apps;
+  const body = !rows ? `<div class="empty-row">${esc(t("Loading…"))}</div>`
+    : !rows.length ? `<div class="mcp__empty">${icon("mcp", 22)}<b>${esc(t("No app has connected yet"))}</b><span class="subtle">${esc(t("Install RUSTAMP into an app below and restart it. The app appears here as soon as it starts."))}</span></div>`
+    : `<div class="table-wrap"><table class="mcp__tbl"><thead><tr><th>${esc(t("Client"))}</th><th>${esc(t("Status"))}</th><th>${esc(t("Connected as"))}</th><th>${esc(t("Access"))}</th><th>${esc(t("Registered"))}</th><th class="mcp__act">${esc(t("Actions"))}</th></tr></thead><tbody>${rows.map((a) => {
+      const [cls, label] = STATUS[a.status] || STATUS.idle;
+      return `<tr><td><b>${esc(a.name)}</b>${a.version ? `<span class="subtle"> ${esc(a.version)}</span>` : ""}<div class="subtle">${esc(a.calls)} ${esc(t("calls"))} · ${esc(t("last seen"))} ${esc(ago(a.last_seen))}</div></td>
+        <td><span class="mcp__st ${cls}"><i></i>${esc(t(label))}</span></td>
+        <td>${esc(a.user || "—")}</td>
+        <td><span class="mcp__badge${a.access === "write" ? " is-write" : ""}">${esc(a.access === "write" ? t("Changes allowed") : t("Read-only"))}</span></td>
+        <td title="${esc(when(a.registered))}">${esc(when(a.registered))}</td>
+        <td class="mcp__act">${a.status === "signed_out" ? `<button type="button" class="btn btn--secondary btn--sm" data-action="mcp-app" data-arg="${esc(a.id)}:allow">${esc(t("Allow again"))}</button>` : `<button type="button" class="btn btn--ghost btn--sm" data-action="mcp-app" data-arg="${esc(a.id)}:signout">${esc(t("Sign out"))}</button>`}<button type="button" class="btn btn--ghost btn--sm" data-action="mcp-app" data-arg="${esc(a.id)}:remove">${esc(t("Remove"))}</button></td></tr>`;
+    }).join("")}</tbody></table></div>`;
+  return `<section class="mcp__sec"><h4>${icon("mcp", 15)}${esc(t("Connected apps"))}</h4>${body}
+    <p class="subtle sp-note">${esc(t("Sign out stops an app from using RUSTAMP until you allow it again. Remove only forgets it here; it comes back when the app connects again."))}</p></section>`;
+}
+
+const NEEDS_WRITE = { import_sql: true };
+/** Switch each function on or off. A switched-off tool vanishes from the assistant's list and is refused if called. */
+function toolsTab() {
+  const list = MCP.tools;
+  if (!list) return `<div class="table-wrap"><div class="empty-row">${esc(t("Loading…"))}</div></div>`;
+  const on = list.filter((x) => x.enabled).length;
+  const desc = Object.fromEntries(TOOLS);
+  const rows = list.map((x) => `<div class="mcp__trow${x.enabled ? "" : " is-off"}"><button type="button" class="swrow swrow--site${x.enabled ? " is-on" : ""}" role="switch" aria-checked="${x.enabled}" aria-label="${esc(x.name)}" data-action="mcp-tool" data-arg="${esc(x.name)}"><span class="sw"></span></button>
+      <div class="mcp__tinfo"><code>${esc(x.name)}</code><span>${esc(t(desc[x.name] || ""))}</span></div>
+      ${NEEDS_WRITE[x.name] ? `<span class="mcp__badge is-write">${esc(t("Needs Allow changes"))}</span>` : ""}<span class="mcp__badge${x.enabled ? " is-ok" : ""}">${esc(x.enabled ? t("On") : t("Off"))}</span></div>`).join("");
+  return `<section class="mcp__sec"><h4>${icon("runtimes", 15)}${esc(t("What the assistant can do"))}<span class="subtle mcp__cnt">${on}/${list.length} ${esc(t("on"))}</span></h4>
+    <div class="mcp__row"><button type="button" class="btn btn--secondary btn--sm" data-action="mcp-tools-all" data-arg="on">${esc(t("Switch all on"))}</button><button type="button" class="btn btn--ghost btn--sm" data-action="mcp-tools-all" data-arg="off">${esc(t("Switch all off"))}</button></div>
+    <div class="mcp__tlist">${rows}</div>
+    <p class="subtle sp-note">${esc(t("A tool you switch off is refused at once and disappears from the assistant's list the next time the app starts."))}</p></section>`;
+}
+
+/** Who used which tool, when, and whether it worked. */
+function activityTab() {
+  const a = MCP.act;
+  if (!a) return `<div class="table-wrap"><div class="empty-row">${esc(t("Loading…"))}</div></div>`;
+  const f = MCP.filter;
+  const apps = [{ id: "", label: t("All apps") }, ...(a.clients || []).map((c) => ({ id: c, label: c }))];
+  const tools = [{ id: "", label: t("All tools") }, ...(MCP.tools || []).map((x) => ({ id: x.name, label: x.name }))];
+  const rows = a.entries || [];
+  const table = !rows.length ? `<div class="mcp__empty">${icon("logs", 22)}<b>${esc(f.app || f.tool || f.bad ? t("Nothing matches these filters") : t("No tool has been used yet"))}</b><span class="subtle">${esc(t("Every call an assistant makes is listed here: time, app, tool and whether it worked. The list is kept on this computer only."))}</span></div>`
+    : `<div class="table-wrap"><table class="mcp__tbl"><thead><tr><th>${esc(t("Time"))}</th><th>${esc(t("App"))}</th><th>${esc(t("Tool"))}</th><th>${esc(t("Details"))}</th><th>${esc(t("Result"))}</th><th class="num">${esc(t("Duration"))}</th></tr></thead><tbody>${rows.map((e) => `<tr>
+      <td class="mcp__nowrap" title="${esc(when(e.ts))}">${esc(when(e.ts))}</td><td>${esc(e.client)}</td><td><code>${esc(e.tool)}</code></td>
+      <td class="mcp__detail">${esc(e.detail || "—")}${e.ok ? "" : `<div class="warn-text">${esc(e.error || "")}</div>`}</td>
+      <td><span class="mcp__st ${e.ok ? "is-ok" : "is-bad"}"><i></i>${esc(e.ok ? t("OK") : t("Error"))}</span></td><td class="num">${e.ms ? esc(e.ms) + " ms" : "—"}</td></tr>`).join("")}</tbody></table></div>`;
+  return `<section class="mcp__sec"><h4>${icon("logs", 15)}${esc(t("Activity"))}<span class="subtle mcp__cnt">${esc(a.total)} ${esc(t("recorded"))}</span></h4>
+    <div class="mcp__filters">${Chips({ items: apps, active: f.app, action: "mcp-fapp" })}${Chips({ items: tools, active: f.tool, action: "mcp-ftool" })}
+      <div class="mcp__row"><label class="log__follow"><input type="checkbox" id="mcp-fbad"${f.bad ? " checked" : ""} data-action="mcp-fbad"> ${esc(t("Errors only"))}</label>
+      <button type="button" class="btn btn--ghost btn--sm" data-action="mcp-act-refresh">${esc(t("Refresh"))}</button><button type="button" class="btn btn--ghost btn--sm" data-action="mcp-act-clear"${a.total ? "" : " disabled"}>${esc(t("Clear list"))}</button></div></div>
+    ${table}</section>`;
 }
 
 async function save(patch) {
@@ -113,6 +193,26 @@ async function work(key, fn) {
 }
 
 export const MCP_ACTIONS = {
+  "mcp-tab": (a) => { MCP.tab = a; ctx.rerender(true); if (a !== "connection") loadLive(true); },
+  "mcp-tool": async (n) => {
+    const x = (MCP.tools || []).find((y) => y.name === n); if (!x) return;
+    try { const r = await api("PUT", "/api/mcp/tools", { name: n, enabled: !x.enabled }); MCP.tools = r.tools; } catch (e) { toast(String(e), "bad"); }
+    ctx.rerender(true);
+  },
+  "mcp-tools-all": async (a) => {
+    try { for (const x of MCP.tools || []) if (x.enabled !== (a === "on")) { const r = await api("PUT", "/api/mcp/tools", { name: x.name, enabled: a === "on" }); MCP.tools = r.tools; } } catch (e) { toast(String(e), "bad"); }
+    ctx.rerender(true);
+  },
+  "mcp-app": async (a) => {
+    const [id, action] = String(a).split(":");
+    try { await api("POST", "/api/mcp/clients/action", { id, action }); toast(action === "signout" ? t("Signed out") : action === "allow" ? t("Allowed again") : t("Removed."), "ok"); } catch (e) { toast(String(e), "bad"); }
+    loadLive(true);
+  },
+  "mcp-fapp": (a) => { MCP.filter.app = a; loadLive(true); },
+  "mcp-ftool": (a) => { MCP.filter.tool = a; loadLive(true); },
+  "mcp-fbad": () => { MCP.filter.bad = !MCP.filter.bad; loadLive(true); },
+  "mcp-act-refresh": () => loadLive(),
+  "mcp-act-clear": async () => { try { await api("POST", "/api/mcp/activity/clear", {}); } catch (e) { toast(String(e), "bad"); } loadLive(true); },
   "mcp-inst": (a) => {
     const [client, op] = String(a).split(":");
     return work(client, async () => {

@@ -192,6 +192,9 @@ function importForm(name) {
       <label class="field"><span>${esc(t("SQL file"))}</span><span class="inline"><input id="imp-file" placeholder="D:\\backup\\site.sql" spellcheck="false" style="flex:1">${Button({ label: t("Browse…"), variant: "secondary", action: "db-import-browse", iconName: "folder" })}</span></label>
       <label class="field"><span>${esc(t("Import into"))}</span><select id="imp-db"><option value="">${esc(t("Choose a database…"))}</option>${opts}</select></label>
       <label class="field"><span>${esc(t("Or create a new database"))}</span><input id="imp-new" placeholder="${esc(t("new_database_name"))}" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" id="imp-replace" checked> <span>${esc(t("Replace the old data: empty the database, then load the file (the result is exactly the file)"))}</span></label>
+      <label class="check"><input type="checkbox" id="imp-backup" checked> <span>${esc(t("Save a backup of the old data first, and put it back if the import fails"))}</span></label>
+      <p class="muted">${esc(t("Replacing only affects an existing database that already has tables. Untick it to add the file on top of what is there."))}</p>
       <p class="muted">${esc(t("The file is read by the database program itself, so there is no upload size and no PHP time limit. Large files can take a few minutes."))}</p></form>`,
     footer: Button({ label: t("Cancel"), variant: "ghost", action: "close-modal" }) + Button({ label: t("Import"), variant: "primary", action: "db-import-run", iconName: "upload" }),
   });
@@ -204,15 +207,21 @@ const dur = (sec) => (sec >= 90 ? Math.round(sec / 60) + " " + t("min") : Math.m
 
 /** What the import is doing right now: starting the server, creating the database, then bytes read / total with speed and time left. */
 function importProgress(p, s) {
-  if (s.phase === "starting") return p.progress("i", null, t("Starting the database server…"));
-  if (s.phase === "converting") return p.progress("i", null, t("The file is UTF-16 (made by a PowerShell redirect): converting it to UTF-8 first…"));
-  if (s.phase === "creating") return p.progress("i", null, t("Creating the database…"));
+  const say = (msg) => { p.log(msg); return p.progress("i", null, msg); };
+  if (s.phase === "backing_up") return say(t("Saving a backup of the old data first…"));
+  if (s.phase === "clearing") return say(t("Removing the old data…"));
+  if (s.phase === "restoring") return say(t("The import failed: putting the old data back…"));
+  if (s.phase === "starting") return say(t("Starting the database server…"));
+  if (s.phase === "converting") return say(t("The file is UTF-16 (made by a PowerShell redirect): converting it to UTF-8 first…"));
+  if (s.phase === "creating") return say(t("Creating the database…"));
   const total = s.bytes || 0, sent = s.sent || 0;
-  if (!total) return p.progress("i", null, t("Importing…"));
-  if (sent >= total) return p.progress("i", 100, t("All of the file was read; the database is applying the last statements…"));
+  if (!total) return say(t("Importing…"));
+  if (sent >= total) { p.log(t("All of the file was read; the database is applying the last statements…")); return p.progress("i", 100, t("All of the file was read; the database is applying the last statements…")); }
+  const pct = Math.floor((sent / total) * 100);
   const speed = s.seconds > 1 ? sent / s.seconds : 0;
   const eta = speed > 0 ? (total - sent) / speed : 0;
-  p.progress("i", (sent / total) * 100, `${Math.floor((sent / total) * 100)}% · ${mb(sent)} / ${mb(total)} MB` + (speed > 0 ? ` · ${mb(speed)} MB/s · ${t("about {t} left", { t: dur(eta) })}` : ""));
+  if (importProgress.last < 0 || pct >= importProgress.last + 10) { importProgress.last = pct - (pct % 10); p.log(t("Importing… {p}% ({a} / {b} MB)", { p: pct, a: mb(sent), b: mb(total) })); }
+  p.progress("i", (sent / total) * 100, `${pct}% · ${mb(sent)} / ${mb(total)} MB` + (speed > 0 ? ` · ${mb(speed)} MB/s · ${t("about {t} left", { t: dur(eta) })}` : ""));
 }
 
 
@@ -229,8 +238,9 @@ export const DB_ACTIONS = {
     closeModal();
     const name = file.split(/[\\/]/).pop();
     const r = await withProgress({ title: t("Importing {f}", { f: name }), subtitle: t("Large files can take a few minutes. You can leave this window open and keep working."), steps: [{ id: "i", label: t("Import into {d}", { d: db }) }] }, async (p) => {
-      p.start("i");
-      await api("POST", "/api/db/import", { database: db, file, create: !!neu });
+      importProgress.last = -1;
+      p.start("i", t("Sending the file to the database server…"));
+      await api("POST", "/api/db/import", { database: db, file, create: !!neu, replace: !neu && !!$("imp-replace")?.checked, backup: !!$("imp-backup")?.checked });
       for (;;) {
         await sleep(700);
         const s = await api("GET", "/api/db/import");
@@ -241,7 +251,7 @@ export const DB_ACTIONS = {
         return s;
       }
     });
-    if (r.ok) toast(t("Imported into {d} in {s} s", { d: db, s: r.value.seconds }));
+    if (r.ok) toast(t("Imported into {d} in {s} s", { d: db, s: r.value.seconds }) + (r.value.backup ? " · " + t("Backup of the old data: {f}", { f: r.value.backup }) : ""));
     await loadDb();
   },
   "db-start": async () => {

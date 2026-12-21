@@ -9,7 +9,7 @@ import { SITEPHP_ACTIONS, loadSitePhp, sitePhpInput } from "./sitephp.js";
 import { loadStack, stackSection, stackBusy, STACK_ACTIONS } from "./stack.js";
 import { loadDb, dbServerSection, databasesPage, appsNav, appPage, DB_ACTIONS } from "./dbpage.js";
 import { WIZ_ACTIONS, wizInput, wizSubmitEvent } from "./wizard.js";
-import { siteCards } from "./sitepage.js";
+import { siteCards, fx as siteFx } from "./sitepage.js";
 import { PREVIEW_ACTIONS } from "./sitepreview.js";
 import { mcpPage, MCP_ACTIONS, loadMcp } from "./mcppage.js";
 import { composerPage, COMPOSER_ACTIONS, loadComposer } from "./composerpage.js";
@@ -417,7 +417,7 @@ const ACTIONS = {
   "nav-toggle": (a) => { state.navOpen.has(a) ? state.navOpen.delete(a) : state.navOpen.add(a); renderChrome(); },
   refresh: () => refresh(true),
   "close-modal": () => closeModal(),
-  "site-expand": (a) => { state.openSites.has(a) ? state.openSites.delete(a) : state.openSites.add(a); saveSitesUi(); renderPage(true); },
+  "site-expand": (a) => { const open = !state.openSites.has(a); open ? state.openSites.add(a) : state.openSites.delete(a); saveSitesUi(); siteFx.opening = open ? a : ""; renderPage(true); siteFx.opening = ""; },
   "site-expand-all": () => { filteredSites().forEach((x) => state.openSites.add(x.domain)); saveSitesUi(); renderPage(true); },
   "site-collapse-all": () => { filteredSites().forEach((x) => state.openSites.delete(x.domain)); saveSitesUi(); renderPage(true); },
   "site-tab": (a) => { const i = a.lastIndexOf("|"); state.siteTabs[a.slice(0, i)] = a.slice(i + 1); state.openSites.add(a.slice(0, i)); renderPage(true); if (a.slice(i + 1) === "php") { const x = sites().find((s) => s.domain === a.slice(0, i)); if (x) loadSitePhp(x); } },

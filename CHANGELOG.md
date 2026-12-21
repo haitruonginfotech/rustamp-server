@@ -7,9 +7,12 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.3.7] - 2026-12-21
+## [0.3.8] - 2026-12-21
 
 ### Changed
+- MCP page redone as three tabs. **Connection**: a "Connected apps" table (client, status, connected as, access, registered, Sign out / Allow again, Remove) plus the install buttons, access switch and remote databases. **Tools**: switch each function on or off (a switched-off tool is refused and hidden from the assistant's list). **Activity**: time, app, tool, details, OK/Error and duration of every call, filterable and kept on this computer only. Control API level 13.
+- Importing a .sql file into a database that already has tables can now replace the old data (on by default): the old data is saved to `<data folder>\backups\imports\` first, the database is emptied, the file is loaded, and if the import fails the old data is put back. Both options can be unticked to add the file on top of what is there.
+- Progress window: the top bar now moves with the running step (it stayed empty during a single long job such as a SQL import), the step details are no longer cut off, and an activity log lists what is being done (starting the server, converting, 10% steps…).
 - New app icon: the taskbar and tray show a large light R (lime with a dark outline, no tile or border); the installer keeps the black tile icon.
 - Startup now waits for the database and mail before anything is served, like Laragon: sites show a "starting" page that reloads itself, and the app shows a "Starting services…" card instead of letting you in early (no more MySQL connection errors in the first minute).
 

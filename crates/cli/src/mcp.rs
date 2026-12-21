@@ -59,6 +59,73 @@ fn start_daemon(dir: &std::path::Path) -> Result<(), String> {
     Err("RUSTAMP Server was started but did not answer in 25 seconds".into())
 }
 
+
+/// Who is on the other end of this stdio pipe (`clientInfo` of `initialize`), reported to the daemon for the MCP page.
+static CLIENT: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+static HELLO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn client_name() -> String {
+    let n = CLIENT.lock().map(|c| c.0.clone()).unwrap_or_default();
+    if n.is_empty() { "Unknown app".into() } else { n }
+}
+
+fn hello_body() -> Value {
+    let (name, version) = CLIENT.lock().map(|c| c.clone()).unwrap_or_default();
+    let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
+    let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    json!({ "name": if name.is_empty() { "Unknown app".to_string() } else { name }, "version": version, "user": if host.is_empty() { user } else { format!("{user}@{host}") } })
+}
+
+/// Tell the daemon this app is here, without starting the daemon (a heartbeat must not bring it back up).
+fn ping() {
+    let dir = rustamp_core::data_dir();
+    if control::is_up(&dir) {
+        let _ = control::call_with(&dir, "POST", "/api/mcp/clients/hello", Some(hello_body()));
+    }
+}
+
+/// The first hello may start the daemon (the app is about to use it anyway); then a 30 s heartbeat keeps "Connected" true.
+fn start_heartbeat() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                ping();
+            }
+        });
+    });
+}
+
+/// One short line saying what a call was about, for the Activity tab.
+fn detail_of(name: &str, a: &Value) -> String {
+    let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
+    let mut p: Vec<String> = vec![];
+    if !s("connection").is_empty() {
+        p.push(format!("@{}", s("connection")));
+    }
+    if !s("database").is_empty() {
+        p.push(s("database"));
+    }
+    for k in ["table", "pattern", "like", "site", "q", "file"] {
+        if !s(k).is_empty() {
+            p.push(s(k));
+        }
+    }
+    if name == "query" && !s("sql").is_empty() {
+        p.push(s("sql"));
+    }
+    p.join(" · ")
+}
+
+fn tools_off() -> Vec<String> {
+    let dir = rustamp_core::data_dir();
+    if !control::is_up(&dir) {
+        return vec![];
+    }
+    control::call_with(&dir, "GET", "/api/mcp/tools", None).ok().and_then(|v| v["disabled"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())).unwrap_or_default()
+}
+
 fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
 }
@@ -215,18 +282,49 @@ pub fn handle(m: &Value) -> Option<Value> {
     let id = m.get("id")?.clone();
     let method = m["method"].as_str().unwrap_or("");
     Some(match method {
-        "initialize" => reply(&id, json!({
+        "initialize" => {
+            if let Ok(mut c) = CLIENT.lock() {
+                *c = (m["params"]["clientInfo"]["name"].as_str().unwrap_or("").to_string(), m["params"]["clientInfo"]["version"].as_str().unwrap_or("").to_string());
+            }
+            start_heartbeat();
+            std::thread::spawn(ping);
+            reply(&id, json!({
             "protocolVersion": m["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "rustamp", "version": env!("CARGO_PKG_VERSION") },
             "instructions": INSTRUCTIONS,
-        })),
+        }))
+        }
         "ping" => reply(&id, json!({})),
-        "tools/list" => reply(&id, json!({ "tools": tool_list() })),
+        "tools/list" => {
+            let off = tools_off();
+            let all = tool_list();
+            let shown: Vec<Value> = all.as_array().cloned().unwrap_or_default().into_iter().filter(|t| !off.iter().any(|o| t["name"].as_str() == Some(o))).collect();
+            reply(&id, json!({ "tools": shown }))
+        }
         "tools/call" => {
             let name = m["params"]["name"].as_str().unwrap_or("");
             let args = m["params"].get("arguments").cloned().unwrap_or(json!({}));
-            match run_tool(name, &args) {
+            let client = client_name();
+            if !HELLO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let _ = call("POST", "/api/mcp/clients/hello", Some(hello_body()));
+            }
+            // The daemon says whether this app was signed out or the tool switched off; when it cannot be asked, the tool fails on its own.
+            if let Ok(g) = call("POST", "/api/mcp/gate", Some(json!({ "client": client, "tool": name }))) {
+                if g["allowed"] == json!(false) {
+                    let why = g["reason"].as_str().unwrap_or("not allowed").to_string();
+                    let _ = call("POST", "/api/mcp/activity", Some(json!({ "client": client, "tool": name, "ok": false, "ms": 0, "detail": detail_of(name, &args), "error": why })));
+                    return Some(reply(&id, json!({ "content": [{ "type": "text", "text": why }], "isError": true })));
+                }
+            }
+            let t0 = std::time::Instant::now();
+            let r = run_tool(name, &args);
+            let (ok, err) = match &r {
+                Ok(_) => (true, String::new()),
+                Err(e) => (false, e.clone()),
+            };
+            let _ = call("POST", "/api/mcp/activity", Some(json!({ "client": client, "tool": name, "ok": ok, "ms": t0.elapsed().as_millis() as u64, "detail": detail_of(name, &args), "error": err })));
+            match r {
                 Ok(t) => reply(&id, json!({ "content": [{ "type": "text", "text": t }] })),
                 Err(e) => reply(&id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
             }

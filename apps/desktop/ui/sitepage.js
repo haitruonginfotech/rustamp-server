@@ -148,6 +148,9 @@ function body(x, ui) {
 /** The project folder: a site served from `<project>\\website`, `<project>\\website\\public` or `<project>\\public` opens the project, so AI / HTML / docs next to it are in view. */
 const projectDir = (root) => String(root || "").replace(/[\\/]website[\\/]public[\\/]?$/i, "").replace(/[\\/](website|public)[\\/]?$/i, "") || root;
 
+/** The card being opened right now: only it plays the slide-in, so a refresh of an already open card does not flicker. */
+export const fx = { opening: "" };
+
 export function siteCards(rows, open, menu, ui) {
   return `<div class="sitecards sitecards--${esc(ui.view || "list")}">${rows.map((x) => {
     const on = open.has(x.domain);
@@ -155,13 +158,13 @@ export function siteCards(rows, open, menu, ui) {
     const ver = phpVersion(x);
     const sub = APP_NAME[x.app] && x.app !== "php" ? APP_NAME[x.app] : "";
     const fav = faviconOf(x);
-    return `<article class="sitecard${on ? " is-open" : ""} is-${siteStatus(x)}">
+    return `<article class="sitecard${on ? " is-open" : ""}${on && fx.opening === x.domain ? " is-opening" : ""} is-${siteStatus(x)}">
       <div class="sitecard__head">
         <button type="button" class="sitecard__toggle" data-action="site-expand" data-arg="${esc(x.domain)}" aria-expanded="${on}" title="${esc(on ? t("Collapse") : t("Expand"))}">
           <span class="sitecard__icon sitecard__icon--${esc(app)}${fav ? " has-fav" : ""}">${fav ? `<img src="${fav}" alt="" draggable="false">` : icon(siteIcon(x), 22)}<i class="nav__dot nav__dot--${siteStatus(x)}"></i></span>
           <span class="sitecard__name"><b title="${esc((sub ? sub + " · " : "") + x.url)}">${esc(String(x.url).replace(/^https?:\/\//, "").replace(/:\d+$/, ""))}</b></span>
         </button>
-        <span class="sitecard__badges">${x.kind === "php" && ver ? Badge({ tone: "php", label: `PHP ${ver}`, title: tail(x.php_dir) }) : x.kind !== "php" ? Badge({ tone: techOf(x), label: kindName(x) }) : ""}</span>
+        <span class="sitecard__badges">${x.kind === "php" && ver ? Badge({ tone: "php", label: `PHP ${ver}`, title: tail(x.php_dir) }) : x.kind !== "php" ? Badge({ tone: techOf(x), label: kindName(x) }) : ""}${x.kind === "proxy" || x.kind === "app" ? "" : Badge({ tone: "web", label: x.server === "apache" ? "Apache" : x.server === "nginx" ? "Nginx" : t("Built-in"), title: t("Web server") + ": " + serverLabel(x) })}</span>
         ${diskChip(x)}
         <div class="sitecard__actions">${power(x)}<button type="button" class="icon-btn" data-action="site-open" data-arg="${esc(x.url)}" title="${esc(t("Open Website"))}" aria-label="${esc(t("Open Website"))}">${icon("external", 16)}</button><button type="button" class="icon-btn sitecard__chev" data-action="site-expand" data-arg="${esc(x.domain)}" aria-label="${esc(on ? t("Collapse") : t("Expand"))}" aria-expanded="${on}">${icon("chevron", 16)}</button></div>
       </div>${on ? body(x, ui) : ""}</article>`;

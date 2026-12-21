@@ -6,6 +6,7 @@ pub mod composer;
 pub mod logapi;
 pub mod mcpapi;
 pub mod mcpinstall;
+pub mod mcpstate;
 pub mod resources;
 pub mod secret;
 pub mod sqlbackup;

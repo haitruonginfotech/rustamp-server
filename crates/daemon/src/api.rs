@@ -352,6 +352,21 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
         (Method::POST, "/api/mcp/connections") => mcp_reply(crate::mcpapi::add_conn(&d, &serde_json::from_slice(&body).unwrap_or_default()).await),
         (Method::POST, "/api/mcp/connections/test") => mcp_reply(crate::mcpapi::test_conn(&d, &serde_json::from_slice(&body).unwrap_or_default()).await),
         (Method::DELETE, p) if p.starts_with("/api/mcp/connections/") => mcp_reply(crate::mcpapi::remove_conn(&d, p.trim_start_matches("/api/mcp/connections/")).await),
+        (Method::GET, "/api/mcp/tools") => json_resp(StatusCode::OK, crate::mcpstate::tools()),
+        (Method::PUT, "/api/mcp/tools") => mcp_reply(crate::mcpstate::set_tool(&serde_json::from_slice(&body).unwrap_or_default())),
+        (Method::GET, "/api/mcp/clients") => json_resp(StatusCode::OK, crate::mcpstate::clients(d.config().await.mcp_write)),
+        (Method::POST, "/api/mcp/clients/hello") => json_resp(StatusCode::OK, crate::mcpstate::hello(&serde_json::from_slice(&body).unwrap_or_default())),
+        (Method::POST, "/api/mcp/gate") => json_resp(StatusCode::OK, crate::mcpstate::gate(&serde_json::from_slice(&body).unwrap_or_default())),
+        (Method::POST, "/api/mcp/clients/action") => {
+            let b: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            mcp_reply(crate::mcpstate::client_action(b["id"].as_str().unwrap_or(""), b["action"].as_str().unwrap_or("")))
+        }
+        (Method::GET, "/api/mcp/activity") => {
+            let p = |k: &str| crate::logapi::param(&query, k);
+            json_resp(StatusCode::OK, crate::mcpstate::activity(p("limit").parse().unwrap_or(200), &p("client"), &p("tool"), p("errors") == "1"))
+        }
+        (Method::POST, "/api/mcp/activity") => json_resp(StatusCode::OK, crate::mcpstate::record(&serde_json::from_slice(&body).unwrap_or_default())),
+        (Method::POST, "/api/mcp/activity/clear") => json_resp(StatusCode::OK, crate::mcpstate::clear_activity()),
         (Method::GET, "/api/mcp/install") => json_resp(StatusCode::OK, crate::mcpapi::install_status().await),
         (Method::POST, "/api/mcp/install") => mcp_reply(crate::mcpapi::install(&serde_json::from_slice(&body).unwrap_or_default()).await),
         (Method::POST, "/api/mcp/bundle") => mcp_reply(crate::mcpapi::bundle(&serde_json::from_slice(&body).unwrap_or_default()).await),
