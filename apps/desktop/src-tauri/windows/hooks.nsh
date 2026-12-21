@@ -1,7 +1,11 @@
-; Stop the background daemon (and its php-cgi children) before files are replaced or removed.
+; Stop the background daemon (and its php-cgi children) and any running `rustamp mcp` before files are replaced or removed.
 !macro NSIS_HOOK_PREINSTALL
   nsExec::Exec 'taskkill /F /T /IM rustampd.exe'
   Pop $0
+  ; `rustamp.exe mcp` runs inside Claude Desktop / Claude Code and keeps resources\rustamp.exe locked ("Error opening file for writing").
+  nsExec::Exec 'taskkill /F /T /IM rustamp.exe'
+  Pop $0
+  Sleep 700
 
   ; Browse appends the product name: D:\RUSTAMP-Server became D:\RUSTAMP-Server\RUSTAMP Server.
   ; When the parent folder is already called RUSTAMP-Server, install straight into it.
@@ -23,4 +27,8 @@
 !macro NSIS_HOOK_PREUNINSTALL
   nsExec::Exec 'taskkill /F /T /IM rustampd.exe'
   Pop $0
+  ; `rustamp.exe mcp` runs inside Claude Desktop / Claude Code and keeps resources\rustamp.exe locked ("Error opening file for writing").
+  nsExec::Exec 'taskkill /F /T /IM rustamp.exe'
+  Pop $0
+  Sleep 700
 !macroend

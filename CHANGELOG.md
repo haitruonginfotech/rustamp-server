@@ -7,7 +7,10 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.3.8] - 2026-12-21
+## [0.3.9] - 2026-12-21
+
+### Fixed
+- Updating while Claude Desktop / Claude Code was open failed with "Error opening file for writing: resources\rustamp.exe": the installer and uninstaller now also stop `rustamp.exe` (the MCP server those apps run).
 
 ### Changed
 - MCP page redone as three tabs. **Connection**: a "Connected apps" table (client, status, connected as, access, registered, Sign out / Allow again, Remove) plus the install buttons, access switch and remote databases. **Tools**: switch each function on or off (a switched-off tool is refused and hidden from the assistant's list). **Activity**: time, app, tool, details, OK/Error and duration of every call, filterable and kept on this computer only. Control API level 13.
