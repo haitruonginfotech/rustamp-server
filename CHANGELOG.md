@@ -10,6 +10,7 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.3.6] - 2026-12-19
 
 ### Changed
+- New app icon: the taskbar and tray show a large light R (lime with a dark outline, no tile or border); the installer keeps the black tile icon.
 - Startup now waits for the database and mail before anything is served, like Laragon: sites show a "starting" page that reloads itself, and the app shows a "Starting services…" card instead of letting you in early (no more MySQL connection errors in the first minute).
 
 - The Windows app now starts as Administrator (one UAC prompt per launch), like Laragon, so the hosts file is updated for every new site without further prompts.

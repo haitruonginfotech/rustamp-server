@@ -40,7 +40,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "installerIcon": "icons/icon.ico",
+        "installerIcon": "icons/installer.ico",
         "installerHooks": "./windows/hooks.nsh"
       }
     }
