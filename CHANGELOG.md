@@ -7,7 +7,7 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.3.6] - 2026-12-19
+## [0.3.7] - 2026-12-21
 
 ### Changed
 - New app icon: the taskbar and tray show a large light R (lime with a dark outline, no tile or border); the installer keeps the black tile icon.
