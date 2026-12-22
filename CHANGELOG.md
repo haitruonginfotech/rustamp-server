@@ -7,6 +7,11 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-22
+
+### Fixed
+- Site screenshot: "the browser did not produce a picture" — it now tries modern headless, classic headless and a no-sandbox run in turn, and the error shows the browser's own log lines.
+
 ## [0.3.11] - 2026-12-21
 
 ### Changed

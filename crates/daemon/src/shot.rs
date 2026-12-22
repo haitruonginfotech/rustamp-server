@@ -44,15 +44,12 @@ pub fn file_for(shots: &Path, domain: &str) -> PathBuf {
     shots.join(format!("{}.png", domain.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'), "_")))
 }
 
-/// Takes `url` (a site served on `host`, which is mapped to 127.0.0.1 so the hosts file does not matter) into `out`.
-pub async fn capture(browser: &Path, url: &str, host: &str, out: &Path) -> Result<(), String> {
-    let dir = out.parent().ok_or("bad screenshot path")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let profile = dir.join(format!(".profile-{}", std::process::id()));
-    let tmp = out.with_extension("tmp.png");
-    let _ = std::fs::remove_file(&tmp);
+/// One go at the picture. `variant` picks the flags: modern headless, the classic one without a virtual-time budget,
+/// and finally without the sandbox (a browser started from an elevated app can refuse to sandbox itself).
+async fn attempt(browser: &Path, url: &str, host: &str, tmp: &Path, profile: &Path, variant: usize) -> Result<(), String> {
+    let _ = std::fs::remove_file(tmp);
     let mut c = Command::new(browser);
-    c.arg("--headless")
+    c.arg(if variant == 1 { "--headless" } else { "--headless=new" })
         .arg("--disable-gpu")
         .arg("--hide-scrollbars")
         .arg("--no-proxy-server")
@@ -60,37 +57,70 @@ pub async fn capture(browser: &Path, url: &str, host: &str, out: &Path) -> Resul
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
         .arg("--disable-extensions")
+        .arg("--disable-background-networking")
+        .arg("--disable-features=Translate,msEdgeSignin,msEdgeSync")
         .arg("--ignore-certificate-errors") // the site is signed by RUSTAMP's own local CA
         .arg("--window-size=1280,800")
-        .arg("--virtual-time-budget=8000") // let scripts and images finish before the picture is taken
+        .arg("--enable-logging=stderr")
+        .arg("--v=0")
         .arg(format!("--host-resolver-rules=MAP {host} 127.0.0.1"))
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--screenshot={}", tmp.display()));
-    if cfg!(unix) {
-        c.arg("--no-sandbox"); // root in containers; harmless elsewhere on Unix
+    if variant == 1 {
+        c.arg("--run-all-compositor-stages-before-draw").arg("--timeout=6000");
+    } else {
+        c.arg("--virtual-time-budget=8000"); // let scripts and images finish before the picture is taken
+    }
+    if variant == 2 || cfg!(unix) {
+        c.arg("--no-sandbox"); // root in containers; the last resort elsewhere
     }
     c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let child = c.spawn().map_err(|e| format!("could not start {}: {e}", browser.display()))?;
     // Dropping the future on timeout drops the child, and kill_on_drop ends the browser.
-    let waited = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output()).await;
-    let _ = std::fs::remove_dir_all(&profile);
-    let out_err = match waited {
+    let waited = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await;
+    let (code, log) = match waited {
         Err(_) => {
-            let _ = std::fs::remove_file(&tmp);
+            // Some builds keep running after the picture is written, so a file that is there still counts.
+            if std::fs::metadata(tmp).map(|m| m.len() > 1000).unwrap_or(false) {
+                return Ok(());
+            }
             return Err("the browser took too long to take the picture".into());
         }
         Ok(Err(e)) => return Err(e.to_string()),
-        Ok(Ok(o)) => String::from_utf8_lossy(&o.stderr).into_owned(),
+        Ok(Ok(o)) => (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned()),
     };
-    let ok = std::fs::metadata(&tmp).map(|m| m.len() > 1000).unwrap_or(false);
-    if !ok {
-        let _ = std::fs::remove_file(&tmp);
-        let tail: String = out_err.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-        return Err(format!("the browser did not produce a picture{}", if tail.is_empty() { String::new() } else { format!(": {}", tail.chars().take(300).collect::<String>()) }));
+    if std::fs::metadata(tmp).map(|m| m.len() > 1000).unwrap_or(false) {
+        return Ok(());
     }
-    std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+    // Keep the lines that explain it (errors, FATAL), not the chatter.
+    let mut lines: Vec<&str> = log.lines().filter(|l| { let l = l.to_ascii_lowercase(); l.contains("error") || l.contains("fatal") || l.contains("fail") || l.contains("denied") || l.contains("cannot") }).collect();
+    if lines.is_empty() {
+        lines = log.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
+    }
+    let tail: String = lines.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" | ").chars().take(300).collect();
+    Err(format!("exit {}{}", code.map(|c| c.to_string()).unwrap_or("?".into()), if tail.is_empty() { String::new() } else { format!(": {tail}") }))
+}
+
+/// Takes `url` (a site served on `host`, which is mapped to 127.0.0.1 so the hosts file does not matter) into `out`.
+pub async fn capture(browser: &Path, url: &str, host: &str, out: &Path) -> Result<(), String> {
+    let dir = out.parent().ok_or("bad screenshot path")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = out.with_extension("tmp.png");
+    let mut why: Vec<String> = Vec::new();
+    for variant in 0..3 {
+        let profile = dir.join(format!(".profile-{}-{variant}", std::process::id()));
+        let r = attempt(browser, url, host, &tmp, &profile, variant).await;
+        let _ = std::fs::remove_dir_all(&profile);
+        match r {
+            Ok(()) => return std::fs::rename(&tmp, out).map_err(|e| e.to_string()),
+            Err(e) => why.push(e),
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let name = browser.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Err(format!("the browser did not produce a picture ({name}; {})", why.join(" / ")))
 }
 
 /// Standard base64 (for a `data:` URL the UI can show directly).
