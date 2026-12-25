@@ -74,7 +74,12 @@ async fn attempt(browser: &Path, url: &str, host: &str, tmp: &Path, profile: &Pa
     if variant == 2 || cfg!(unix) {
         c.arg("--no-sandbox"); // root in containers; the last resort elsewhere
     }
-    c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    // Some builds ignore the path and write `screenshot.png` into the working folder, so work in a folder we own.
+    let work = profile.with_extension("work");
+    let _ = std::fs::create_dir_all(&work);
+    let stray = work.join("screenshot.png");
+    c.current_dir(&work);
+    c.arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let child = c.spawn().map_err(|e| format!("could not start {}: {e}", browser.display()))?;
@@ -84,23 +89,34 @@ async fn attempt(browser: &Path, url: &str, host: &str, tmp: &Path, profile: &Pa
         Err(_) => {
             // Some builds keep running after the picture is written, so a file that is there still counts.
             if std::fs::metadata(tmp).map(|m| m.len() > 1000).unwrap_or(false) {
+                let _ = std::fs::remove_dir_all(&work);
                 return Ok(());
             }
+            let _ = std::fs::remove_dir_all(&work);
             return Err("the browser took too long to take the picture".into());
         }
         Ok(Err(e)) => return Err(e.to_string()),
-        Ok(Ok(o)) => (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned()),
+        Ok(Ok(o)) => (o.status.code(), format!("{}\n{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout))),
     };
     if std::fs::metadata(tmp).map(|m| m.len() > 1000).unwrap_or(false) {
+        let _ = std::fs::remove_dir_all(&work);
         return Ok(());
     }
+    if std::fs::metadata(&stray).map(|m| m.len() > 1000).unwrap_or(false) && std::fs::rename(&stray, tmp).or_else(|_| std::fs::copy(&stray, tmp).map(|_| ())).is_ok() {
+        let _ = std::fs::remove_dir_all(&work);
+        return Ok(());
+    }
+    // Nothing written: say what is in the folders so the cause is visible.
+    let seen = |d: &Path| std::fs::read_dir(d).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+    let found = format!("work=[{}]", seen(&work));
+    let _ = std::fs::remove_dir_all(&work);
     // Keep the lines that explain it (errors, FATAL), not the chatter.
     let mut lines: Vec<&str> = log.lines().filter(|l| { let l = l.to_ascii_lowercase(); l.contains("error") || l.contains("fatal") || l.contains("fail") || l.contains("denied") || l.contains("cannot") }).collect();
     if lines.is_empty() {
         lines = log.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
     }
     let tail: String = lines.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" | ").chars().take(300).collect();
-    Err(format!("exit {}{}", code.map(|c| c.to_string()).unwrap_or("?".into()), if tail.is_empty() { String::new() } else { format!(": {tail}") }))
+    Err(format!("exit {}{} {found}", code.map(|c| c.to_string()).unwrap_or("?".into()), if tail.is_empty() { String::new() } else { format!(": {tail}") }))
 }
 
 /// Takes `url` (a site served on `host`, which is mapped to 127.0.0.1 so the hosts file does not matter) into `out`.

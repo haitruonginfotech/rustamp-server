@@ -7,6 +7,11 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-25
+
+### Fixed
+- Site screenshot: some browsers exit cleanly without writing the file. RUSTAMP now runs the browser in its own work folder, picks up a `screenshot.png` written there, and the error lists what the browser left behind.
+
 ## [0.3.12] - 2026-12-22
 
 ### Fixed
