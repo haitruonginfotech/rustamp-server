@@ -7,6 +7,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/haitruonginfotech/rustamp-server/actions/workflows/ci.yml"><img src="https://github.com/haitruonginfotech/rustamp-server/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+</p>
+
+<p align="center">
   <a href="#overview">Overview</a> •
   <a href="#planned-features">Features</a> •
   <a href="#architecture">Architecture</a> •
@@ -15,6 +19,9 @@
   <a href="https://github.com/haitruonginfotech/rustamp-server/actions">CI</a> •
   <a href="https://github.com/haitruonginfotech/rustamp-server/releases">Releases</a> •
   <a href="LICENSE">MIT</a> •
+  <a href="SECURITY.md">Security</a> •
+  <a href="CONTRIBUTING.md">Contributing</a> •
+  <a href="docs/STATUS.md">Status</a> •
   <a href="https://github.com/haitruonginfotech/rustamp-server/issues">Issues</a>
 </p>
 
@@ -26,7 +33,7 @@
 
 > **Stop fighting ports. Start building.**
 
-**Project status: alpha, Windows first (v0.3.13).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
+**Project status: alpha, Windows first (v0.3.14).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
 
 ## Why RUSTAMP?
 

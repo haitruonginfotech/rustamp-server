@@ -1,6 +1,7 @@
 //! RUSTAMP core: data model, validation and persistence. No networking here.
 
 pub mod control;
+pub mod diag;
 pub mod logs;
 
 use std::{

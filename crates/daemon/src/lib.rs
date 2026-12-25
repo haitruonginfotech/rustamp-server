@@ -89,7 +89,11 @@ pub async fn start(dir: &Path) -> Result<Running, Box<dyn std::error::Error>> {
             .iter()
             .flat_map(|r| r.holders.iter().map(|h| format!("{} (PID {})", h.process, h.pid.map(|p| p.to_string()).unwrap_or("?".into()))))
             .collect();
-        format!("cannot listen on 127.0.0.1:{port} ({what}); held by: {}", if holders.is_empty() { "unknown".into() } else { holders.join(", ") })
+        rustamp_core::diag::diag(
+            &format!("RUSTAMP cannot listen on 127.0.0.1:{port} ({what})"),
+            &format!("another program already uses that port: {}", if holders.is_empty() { "unknown".into() } else { holders.join(", ") }),
+            "close that program, or choose another port in Settings",
+        )
     };
     let https_l = bind_loopback(https).map_err(|e| format!("{}: {e}", describe(https, "HTTPS")))?;
     let http_l = bind_loopback(http).map_err(|e| format!("{}: {e}", describe(http, "HTTP")))?;

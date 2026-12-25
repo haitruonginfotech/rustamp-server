@@ -5,7 +5,16 @@ All notable changes to RUSTAMP Server will be documented in this file.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.14] - 2026-12-25
+
+### Changed
+- Error messages now follow one shape: what went wrong, the cause, and how to fix it (`Problem. Cause: ... Fix: ...`). Applied first to the site screenshot errors, "no browser found", and "cannot listen on port" (which also names the program holding the port).
+
+### Added
+- Project hygiene for going public: `ci.yml` (tests on every push and pull request, UI syntax check, fmt/clippy report-only), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/STATUS.md`, an issue template and a licence note for the bundled CA bundle.
+
+### Fixed
+- Release notes no longer say "no administrator rights needed" (the desktop app asks for Administrator once per launch).
 
 ## [0.3.13] - 2026-12-25
 

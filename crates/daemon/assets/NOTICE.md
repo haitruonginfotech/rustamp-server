@@ -1,0 +1,1 @@
+`cacert.pem` is the Mozilla CA certificate bundle as published at <https://curl.se/ca/cacert.pem>, licensed under the Mozilla Public License 2.0 (<https://www.mozilla.org/MPL/2.0/>). It is bundled unchanged so PHP's cURL and OpenSSL can verify HTTPS.

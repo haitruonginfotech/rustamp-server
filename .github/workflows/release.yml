@@ -38,7 +38,7 @@ jobs:
           tauriScript: cargo tauri
           tagName: ${{ github.ref_name }}
           releaseName: "RUSTAMP Server ${{ github.ref_name }}"
-          releaseBody: "Windows installer (NSIS). Installs for the current user; no administrator rights needed."
+          releaseBody: "Windows installer (NSIS). The desktop app asks for Administrator once per launch (hosts file and ports 80/443). See CHANGELOG.md."
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true

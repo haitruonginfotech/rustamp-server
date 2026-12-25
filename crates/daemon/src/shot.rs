@@ -82,7 +82,7 @@ async fn attempt(browser: &Path, url: &str, host: &str, tmp: &Path, profile: &Pa
     c.arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let child = c.spawn().map_err(|e| format!("could not start {}: {e}", browser.display()))?;
+    let child = c.spawn().map_err(|e| rustamp_core::diag::diag("The browser could not be started", &format!("{}: {e}", browser.display()), "check that the browser still exists, or set RUSTAMP_BROWSER to another one"))?;
     // Dropping the future on timeout drops the child, and kill_on_drop ends the browser.
     let waited = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await;
     let (code, log) = match waited {
@@ -136,7 +136,11 @@ pub async fn capture(browser: &Path, url: &str, host: &str, out: &Path) -> Resul
     }
     let _ = std::fs::remove_file(&tmp);
     let name = browser.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Err(format!("the browser did not produce a picture ({name}; {})", why.join(" / ")))
+    Err(rustamp_core::diag::diag(
+        "The preview picture could not be taken",
+        &format!("{name} ran but wrote no image ({})", why.join(" / ")),
+        "update the browser, or set RUSTAMP_BROWSER to Chrome or Brave; if it keeps failing, send this message with the report",
+    ))
 }
 
 /// Standard base64 (for a `data:` URL the UI can show directly).

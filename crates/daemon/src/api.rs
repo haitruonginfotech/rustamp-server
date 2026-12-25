@@ -856,7 +856,7 @@ async fn handle(req: Request<Incoming>, d: Arc<Daemon>, port: u16) -> Resp {
             if cfg.site(&domain).is_none() { return err(StatusCode::NOT_FOUND, "no such site") }
             let file = crate::shot::file_for(&d.dir.join("screenshots"), &domain);
             if m == Method::POST {
-                let Some(browser) = crate::shot::find_browser() else { return err(StatusCode::CONFLICT, "no browser found: install Microsoft Edge or Google Chrome to take previews") };
+                let Some(browser) = crate::shot::find_browser() else { return err(StatusCode::CONFLICT, rustamp_core::diag::diag("Cannot take a preview picture", "no Microsoft Edge, Google Chrome or Brave was found on this computer", "install one of them, or set RUSTAMP_BROWSER to the browser's .exe")) };
                 let _one_at_a_time = SHOT_LOCK.lock().await;
                 let url = format!("https://{domain}{}", if cfg.https_port == 443 { String::new() } else { format!(":{}", cfg.https_port) });
                 if let Err(e) = crate::shot::capture(&browser, &url, &domain, &file).await { return err(StatusCode::BAD_GATEWAY, e) }
