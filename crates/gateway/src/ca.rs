@@ -27,7 +27,12 @@ fn ca_params(tld: &str, not_before: OffsetDateTime) -> CertificateParams {
     p.distinguished_name = dn;
     p.name_constraints = Some(NameConstraints {
         permitted_subtrees: {
-            let mut v: Vec<String> = vec![tld.to_string(), "local".into(), "test".into(), "localhost".into()];
+            let mut v: Vec<String> = vec![
+                tld.to_string(),
+                "local".into(),
+                "test".into(),
+                "localhost".into(),
+            ];
             v.dedup();
             v.sort();
             v.dedup();
@@ -48,7 +53,12 @@ impl LocalCa {
         let nb = OffsetDateTime::now_utc() - Duration::days(1);
         let params = ca_params(tld, nb);
         let cert = params.self_signed(&key).expect("self-sign");
-        Self { cert_der: cert.der().clone(), cert_pem: cert.pem(), issuer: Issuer::new(params, key), key_pem }
+        Self {
+            cert_der: cert.der().clone(),
+            cert_pem: cert.pem(),
+            issuer: Issuer::new(params, key),
+            key_pem,
+        }
     }
 
     /// Load `ca.pem` + `ca.key` from `dir`, or create and save them.
@@ -57,18 +67,29 @@ impl LocalCa {
         // A CA made before `.local` support only allows `.test`: replace it once (old files kept as *.bak). The marker records the allowed names.
         let marker = dir.join("ca.names");
         let want = "local,localhost,test";
-        if cp.exists() && kp.exists() && fs::read_to_string(&marker).map(|m| m.trim() != want).unwrap_or(true) {
+        if cp.exists()
+            && kp.exists()
+            && fs::read_to_string(&marker)
+                .map(|m| m.trim() != want)
+                .unwrap_or(true)
+        {
             let _ = fs::rename(&cp, dir.join("ca.pem.bak"));
             let _ = fs::rename(&kp, dir.join("ca.key.bak"));
         }
         if cp.exists() && kp.exists() {
             let cert_pem = fs::read_to_string(&cp)?;
             let key_pem = fs::read_to_string(&kp)?;
-            let key = KeyPair::from_pem(&key_pem).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let key =
+                KeyPair::from_pem(&key_pem).map_err(|e| std::io::Error::other(e.to_string()))?;
             // Parameters must match the stored certificate's subject; validity dates are taken from it.
             let cert_der = rustls_pemfile_der(&cert_pem)?;
             let params = ca_params(tld, OffsetDateTime::now_utc() - Duration::days(1));
-            return Ok(Self { cert_der, cert_pem, issuer: Issuer::new(params, key), key_pem });
+            return Ok(Self {
+                cert_der,
+                cert_pem,
+                issuer: Issuer::new(params, key),
+                key_pem,
+            });
         }
         fs::create_dir_all(dir)?;
         let ca = Self::generate(tld);
@@ -134,9 +155,14 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(unix)]
 fn write_private(p: &Path, s: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     use std::io::Write;
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(p)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(p)?;
     f.write_all(s.as_bytes())
 }
 

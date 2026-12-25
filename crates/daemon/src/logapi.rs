@@ -17,12 +17,15 @@ fn unescape(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;
@@ -32,21 +35,51 @@ fn unescape(s: &str) -> String {
 
 /// One value out of `a=1&b=two`.
 pub fn param(query: &str, key: &str) -> String {
-    query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| unescape(v)).unwrap_or_default()
+    query
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| unescape(v))
+        .unwrap_or_default()
 }
 
 /// The activity log: `?after=<id>&source=&site=&level=&q=&limit=`.
 pub fn entries(query: &str) -> Value {
     let after = param(query, "after").parse().unwrap_or(0);
-    let limit = param(query, "limit").parse().unwrap_or(500usize).clamp(1, 2000);
-    let (source, site, level, q) = (param(query, "source"), param(query, "site").to_ascii_lowercase(), param(query, "level"), param(query, "q"));
-    let (list, last) = logs::since(&logs::Filter { after, source: &source, site: &site, level: &level, q: &q, limit });
+    let limit = param(query, "limit")
+        .parse()
+        .unwrap_or(500usize)
+        .clamp(1, 2000);
+    let (source, site, level, q) = (
+        param(query, "source"),
+        param(query, "site").to_ascii_lowercase(),
+        param(query, "level"),
+        param(query, "q"),
+    );
+    let (list, last) = logs::since(&logs::Filter {
+        after,
+        source: &source,
+        site: &site,
+        level: &level,
+        q: &q,
+        limit,
+    });
     let rows: Vec<Value> = list.iter().map(|e| json!({ "id": e.id, "ts": e.ts, "level": e.level, "source": e.source, "site": e.site, "msg": e.msg })).collect();
     json!({ "entries": rows, "last": last })
 }
 
 fn dirs(cfg: &Config) -> Vec<(String, PathBuf)> {
-    vec![(String::new(), cfg.logs_dir()), ("nginx/".into(), cfg.root().join("conf").join("nginx").join("logs")), ("apache/".into(), cfg.root().join("conf").join("apache").join("logs"))]
+    vec![
+        (String::new(), cfg.logs_dir()),
+        (
+            "nginx/".into(),
+            cfg.root().join("conf").join("nginx").join("logs"),
+        ),
+        (
+            "apache/".into(),
+            cfg.root().join("conf").join("apache").join("logs"),
+        ),
+    ]
 }
 
 fn label(name: &str) -> &'static str {
@@ -68,7 +101,9 @@ fn label(name: &str) -> &'static str {
 pub fn files(cfg: &Config) -> Value {
     let mut out = vec![];
     for (prefix, dir) in dirs(cfg) {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let Ok(m) = e.metadata() else { continue };
             let n = e.file_name().to_string_lossy().into_owned();
@@ -76,8 +111,15 @@ pub fn files(cfg: &Config) -> Value {
                 continue;
             }
             let name = format!("{prefix}{n}");
-            let mtime = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
-            out.push(json!({ "name": name, "size": m.len(), "mtime": mtime, "kind": label(&name) }));
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            out.push(
+                json!({ "name": name, "size": m.len(), "mtime": mtime, "kind": label(&name) }),
+            );
         }
     }
     out.sort_by_key(|v| std::cmp::Reverse(v["mtime"].as_u64().unwrap_or(0)));
@@ -109,10 +151,10 @@ fn tail(path: &Path) -> std::io::Result<(String, u64, bool)> {
     let mut buf = Vec::new();
     f.take(TAIL_BYTES).read_to_end(&mut buf)?;
     let mut text = String::from_utf8_lossy(&buf).into_owned();
-    if start > 0 {
-        if let Some(i) = text.find('\n') {
-            text = text[i + 1..].to_string(); // the first line is cut in half
-        }
+    if start > 0
+        && let Some(i) = text.find('\n')
+    {
+        text = text[i + 1..].to_string(); // the first line is cut in half
     }
     Ok((text, size, start > 0))
 }
@@ -130,7 +172,12 @@ pub fn clear(cfg: &Config, name: &str) -> Result<(), String> {
         return Ok(());
     }
     let path = resolve(cfg, name).ok_or_else(|| "no such log file".to_string())?;
-    std::fs::OpenOptions::new().write(true).truncate(true).open(path).map(|_| ()).map_err(|e| e.to_string())
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -142,7 +189,10 @@ mod tests {
         assert_eq!(param("a=1&q=x%20y+z&b=", "q"), "x y z");
         assert_eq!(param("a=1", "b"), "");
         let dir = std::env::temp_dir().join(format!("rustamp-logapi-{}", std::process::id()));
-        let cfg = Config { data_root: Some(dir.clone()), ..Default::default() };
+        let cfg = Config {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        };
         std::fs::create_dir_all(cfg.logs_dir()).unwrap();
         std::fs::write(cfg.logs_dir().join("a.local.log"), "one\ntwo\n").unwrap();
         assert!(resolve(&cfg, "a.local.log").is_some());

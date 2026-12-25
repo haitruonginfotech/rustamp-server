@@ -24,7 +24,10 @@ pub const LEGACY_TLD: &str = "test";
 
 /// `my-site.local` / `my-site.test` -> `my-site`.
 pub fn strip_tld(domain: &str) -> &str {
-    domain.strip_suffix(&format!(".{TLD}")).or_else(|| domain.strip_suffix(&format!(".{LEGACY_TLD}"))).unwrap_or(domain)
+    domain
+        .strip_suffix(&format!(".{TLD}"))
+        .or_else(|| domain.strip_suffix(&format!(".{LEGACY_TLD}")))
+        .unwrap_or(domain)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -56,7 +59,14 @@ pub enum SiteKind {
     /// Reverse proxy to an app already listening on 127.0.0.1:`port`.
     Proxy { port: u16 },
     /// An app RUSTAMP starts itself (Node.js / Python): `cmd` runs in `root` with `PORT` set, and the gateway proxies to `port`.
-    App { root: PathBuf, runtime: String, #[serde(default)] runtime_dir: Option<PathBuf>, cmd: String, port: u16 },
+    App {
+        root: PathBuf,
+        runtime: String,
+        #[serde(default)]
+        runtime_dir: Option<PathBuf>,
+        cmd: String,
+        port: u16,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,11 +149,21 @@ pub struct McpConn {
     pub write: bool,
 }
 
-fn d_http() -> u16 { DEFAULT_HTTP_PORT }
-fn d_https() -> u16 { DEFAULT_HTTPS_PORT }
-fn d_control() -> u16 { DEFAULT_CONTROL_PORT }
-fn d_db_port() -> u16 { DEFAULT_DB_PORT }
-fn d_db_user() -> String { "root".into() }
+fn d_http() -> u16 {
+    DEFAULT_HTTP_PORT
+}
+fn d_https() -> u16 {
+    DEFAULT_HTTPS_PORT
+}
+fn d_control() -> u16 {
+    DEFAULT_CONTROL_PORT
+}
+fn d_db_port() -> u16 {
+    DEFAULT_DB_PORT
+}
+fn d_db_user() -> String {
+    "root".into()
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -175,12 +195,17 @@ pub fn default_root() -> PathBuf {
     if cfg!(windows) && Path::new("D:\\").is_dir() {
         return PathBuf::from("D:\\RUSTAMP-Server");
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     home.join("RUSTAMP-Server")
 }
 
 /// Runtime kinds that get a folder under `<root>/bin`.
-pub const RUNTIMES: [&str; 7] = ["php", "mysql", "mariadb", "nginx", "apache", "nodejs", "python"];
+pub const RUNTIMES: [&str; 7] = [
+    "php", "mysql", "mariadb", "nginx", "apache", "nodejs", "python",
+];
 
 /// Normalise and validate a site domain. Accepts `name` (→ `name.local`), `name.local` or a legacy `name.test`.
 pub fn normalize_domain(input: &str) -> Result<String> {
@@ -199,9 +224,14 @@ pub fn normalize_domain(input: &str) -> Result<String> {
             && label.len() <= 63
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
         if !ok {
-            return Err(Error::Domain(input.into(), "only a-z, 0-9 and '-' are allowed in labels"));
+            return Err(Error::Domain(
+                input.into(),
+                "only a-z, 0-9 and '-' are allowed in labels",
+            ));
         }
     }
     Ok(d)
@@ -255,7 +285,13 @@ impl Config {
                 }
             }
         }
-        let site = Site { domain, kind, server: None, stopped: false, mail: None };
+        let site = Site {
+            domain,
+            kind,
+            server: None,
+            stopped: false,
+            mail: None,
+        };
         self.sites.push(site.clone());
         Ok(site)
     }
@@ -263,14 +299,22 @@ impl Config {
     /// Choose the web server for a PHP/static site: `nginx`, `apache`, or None for the gateway.
     pub fn set_server(&mut self, domain: &str, server: Option<&str>) -> Result<()> {
         let domain = normalize_domain(domain)?;
-        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else {
+            return Err(Error::NotFound(domain));
+        };
         if !matches!(s.kind, SiteKind::Php { .. } | SiteKind::Static { .. }) {
-            return Err(Error::BadPath("only PHP and static sites can use Nginx or Apache".into()));
+            return Err(Error::BadPath(
+                "only PHP and static sites can use Nginx or Apache".into(),
+            ));
         }
         match server {
             None | Some("") | Some("gateway") => s.server = None,
             Some(x @ ("nginx" | "apache")) => s.server = Some(x.to_string()),
-            Some(_) => return Err(Error::BadPath("web server must be gateway, nginx or apache".into())),
+            Some(_) => {
+                return Err(Error::BadPath(
+                    "web server must be gateway, nginx or apache".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -278,9 +322,13 @@ impl Config {
     /// Switch a site off or on. Proxy sites run nothing of ours, so there is nothing to stop.
     pub fn set_stopped(&mut self, domain: &str, stopped: bool) -> Result<()> {
         let domain = normalize_domain(domain)?;
-        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else {
+            return Err(Error::NotFound(domain));
+        };
         if matches!(s.kind, SiteKind::Proxy { .. }) {
-            return Err(Error::BadPath("a proxy site runs nothing in RUSTAMP, so it cannot be stopped".into()));
+            return Err(Error::BadPath(
+                "a proxy site runs nothing in RUSTAMP, so it cannot be stopped".into(),
+            ));
         }
         s.stopped = stopped;
         Ok(())
@@ -289,14 +337,22 @@ impl Config {
     /// Choose what happens to the mail a site sends: `off` | `matching` | `all`, or `default`/empty to follow the Mail page.
     pub fn set_mail(&mut self, domain: &str, mode: Option<&str>) -> Result<()> {
         let domain = normalize_domain(domain)?;
-        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else {
+            return Err(Error::NotFound(domain));
+        };
         if !matches!(s.kind, SiteKind::Php { .. }) {
-            return Err(Error::BadPath("only PHP sites send mail through RUSTAMP".into()));
+            return Err(Error::BadPath(
+                "only PHP sites send mail through RUSTAMP".into(),
+            ));
         }
         match mode {
             None | Some("") | Some("default") => s.mail = None,
             Some(x @ ("off" | "matching" | "all")) => s.mail = Some(x.to_string()),
-            Some(_) => return Err(Error::BadPath("mail mode must be default, off, matching or all".into())),
+            Some(_) => {
+                return Err(Error::BadPath(
+                    "mail mode must be default, off, matching or all".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -304,10 +360,16 @@ impl Config {
     /// Serve a PHP or static site from another folder (e.g. a Laravel project's `public/` once it is installed).
     pub fn set_root(&mut self, domain: &str, root: PathBuf) -> Result<()> {
         let domain = normalize_domain(domain)?;
-        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else {
+            return Err(Error::NotFound(domain));
+        };
         match &mut s.kind {
             SiteKind::Php { root: r, .. } | SiteKind::Static { root: r } => *r = root,
-            _ => return Err(Error::BadPath("only PHP and static sites have a document root".into())),
+            _ => {
+                return Err(Error::BadPath(
+                    "only PHP and static sites have a document root".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -315,9 +377,14 @@ impl Config {
     /// Point a PHP site at another PHP build (`php_dir` holds php-cgi). The site restarts on it.
     pub fn set_php_dir(&mut self, domain: &str, php_dir: PathBuf) -> Result<()> {
         let domain = normalize_domain(domain)?;
-        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else { return Err(Error::NotFound(domain)) };
+        let Some(s) = self.sites.iter_mut().find(|s| s.domain == domain) else {
+            return Err(Error::NotFound(domain));
+        };
         match &mut s.kind {
-            SiteKind::Php { php_dir: cur, .. } => { *cur = php_dir; Ok(()) }
+            SiteKind::Php { php_dir: cur, .. } => {
+                *cur = php_dir;
+                Ok(())
+            }
             _ => Err(Error::BadPath("only PHP sites have a PHP version".into())),
         }
     }
@@ -335,7 +402,11 @@ impl Config {
 }
 
 fn check_dir(p: &Path) -> Result<()> {
-    if p.is_dir() { Ok(()) } else { Err(Error::BadPath(p.display().to_string())) }
+    if p.is_dir() {
+        Ok(())
+    } else {
+        Err(Error::BadPath(p.display().to_string()))
+    }
 }
 
 /// Data directory: `$RUSTAMP_HOME`, else `%APPDATA%\RUSTAMP` (Windows) / `~/.local/share/rustamp`.
@@ -346,7 +417,9 @@ pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("APPDATA") {
         return PathBuf::from(p).join("RUSTAMP");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     home.join(".local/share/rustamp")
 }
 
@@ -367,7 +440,10 @@ pub fn save(dir: &Path, cfg: &Config) -> Result<()> {
     fs::create_dir_all(dir)?;
     let p = config_path(dir);
     let tmp = p.with_extension("toml.tmp");
-    fs::write(&tmp, toml::to_string_pretty(cfg).map_err(|e| Error::Parse(e.to_string()))?)?;
+    fs::write(
+        &tmp,
+        toml::to_string_pretty(cfg).map_err(|e| Error::Parse(e.to_string()))?,
+    )?;
     fs::rename(tmp, p)?;
     Ok(())
 }
@@ -390,12 +466,30 @@ mod tests {
     #[test]
     fn root_can_move_for_php_and_static_only() {
         let c = &mut Config::default();
-        c.sites.push(Site { domain: "a.local".into(), kind: SiteKind::Php { root: "/x/website".into(), php_dir: "/p".into() }, server: None, stopped: false, mail: None });
-        c.sites.push(Site { domain: "b.local".into(), kind: SiteKind::Proxy { port: 1 }, server: None, stopped: false, mail: None });
+        c.sites.push(Site {
+            domain: "a.local".into(),
+            kind: SiteKind::Php {
+                root: "/x/website".into(),
+                php_dir: "/p".into(),
+            },
+            server: None,
+            stopped: false,
+            mail: None,
+        });
+        c.sites.push(Site {
+            domain: "b.local".into(),
+            kind: SiteKind::Proxy { port: 1 },
+            server: None,
+            stopped: false,
+            mail: None,
+        });
         c.set_root("a", "/x/website/public".into()).unwrap();
         assert!(matches!(&c.sites[0].kind, SiteKind::Php { root, .. } if root.ends_with("public")));
         assert!(c.set_root("b", "/y".into()).is_err());
-        assert!(matches!(c.set_root("nope", "/y".into()), Err(Error::NotFound(_))));
+        assert!(matches!(
+            c.set_root("nope", "/y".into()),
+            Err(Error::NotFound(_))
+        ));
     }
 
     #[test]
@@ -405,11 +499,20 @@ mod tests {
         let www = dir.join("www");
         fs::create_dir_all(&www).unwrap();
         let mut c = Config::default();
-        c.add_site("one", SiteKind::Static { root: www.clone() }).unwrap();
+        c.add_site("one", SiteKind::Static { root: www.clone() })
+            .unwrap();
         c.add_site("two", SiteKind::Proxy { port: 3000 }).unwrap();
-        assert!(matches!(c.add_site("one", SiteKind::Proxy { port: 1 }), Err(Error::Duplicate(_))));
         assert!(matches!(
-            c.add_site("three", SiteKind::Static { root: dir.join("nope") }),
+            c.add_site("one", SiteKind::Proxy { port: 1 }),
+            Err(Error::Duplicate(_))
+        ));
+        assert!(matches!(
+            c.add_site(
+                "three",
+                SiteKind::Static {
+                    root: dir.join("nope")
+                }
+            ),
             Err(Error::BadPath(_))
         ));
         save(&dir, &c).unwrap();

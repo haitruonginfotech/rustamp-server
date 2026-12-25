@@ -13,7 +13,11 @@ use serde::Serialize;
 use tokio::{process::Command, sync::watch};
 
 pub fn php_cgi_name() -> &'static str {
-    if cfg!(windows) { "php-cgi.exe" } else { "php-cgi" }
+    if cfg!(windows) {
+        "php-cgi.exe"
+    } else {
+        "php-cgi"
+    }
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -31,14 +35,19 @@ pub fn discover(extra_roots: &[PathBuf]) -> Vec<PhpRuntime> {
         roots.push((PathBuf::from(format!("{d}:\\laragon\\bin\\php")), "Laragon"));
     }
     if let Some(a) = std::env::var_os("APPDATA") {
-        roots.push((PathBuf::from(a).join("Local").join("lightning-services"), "LocalWP"));
+        roots.push((
+            PathBuf::from(a).join("Local").join("lightning-services"),
+            "LocalWP",
+        ));
     }
     for r in extra_roots {
         roots.push((r.clone(), "custom"));
     }
     let mut out = vec![];
     for (root, origin) in roots {
-        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        let Ok(rd) = std::fs::read_dir(&root) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if !p.is_dir() {
@@ -47,7 +56,11 @@ pub fn discover(extra_roots: &[PathBuf]) -> Vec<PhpRuntime> {
             // Laragon: <root>/php-8.x/php-cgi.exe ; Local: <root>/php-8.x/bin/win32/php-cgi.exe
             for cand in [p.clone(), p.join("bin").join("win32"), p.join("bin")] {
                 if cand.join(php_cgi_name()).is_file() {
-                    out.push(PhpRuntime { dir: cand, build: p.clone(), origin: origin.to_string() });
+                    out.push(PhpRuntime {
+                        dir: cand,
+                        build: p.clone(),
+                        origin: origin.to_string(),
+                    });
                     break;
                 }
             }
@@ -66,7 +79,11 @@ pub fn free_ports(n: usize) -> Vec<u16> {
     let mut tried = 0;
     while v.len() < n && tried < 10000 {
         let c = NEXT.fetch_add(1, Ordering::Relaxed);
-        let c = if c == 0 { 10000 + std::process::id() % 7000 } else { c };
+        let c = if c == 0 {
+            10000 + std::process::id() % 7000
+        } else {
+            c
+        };
         let p = 10000 + (c - 10000) % 10000;
         NEXT.store(p + 1, Ordering::Relaxed);
         tried += 1;
@@ -106,9 +123,17 @@ fn command(php_dir: &Path, port: u16, extra: &[String]) -> Command {
 }
 
 /// Start `n` php-cgi workers and wait (up to 5 s) until they accept connections.
-pub async fn spawn_workers(php_dir: &Path, n: usize, extra: &[String]) -> Result<PhpWorkers, String> {
+pub async fn spawn_workers(
+    php_dir: &Path,
+    n: usize,
+    extra: &[String],
+) -> Result<PhpWorkers, String> {
     if !php_dir.join(php_cgi_name()).is_file() {
-        return Err(format!("{} not found in {}", php_cgi_name(), php_dir.display()));
+        return Err(format!(
+            "{} not found in {}",
+            php_cgi_name(),
+            php_dir.display()
+        ));
     }
     let ports = free_ports(n);
     let (tx, rx) = watch::channel(false);
@@ -131,7 +156,10 @@ pub async fn spawn_workers(php_dir: &Path, n: usize, extra: &[String]) -> Result
             }
         });
     }
-    let addrs: Vec<SocketAddr> = ports.iter().map(|p| SocketAddr::from(([127, 0, 0, 1], *p))).collect();
+    let addrs: Vec<SocketAddr> = ports
+        .iter()
+        .map(|p| SocketAddr::from(([127, 0, 0, 1], *p)))
+        .collect();
     for a in &addrs {
         for _ in 0..50 {
             if tokio::net::TcpStream::connect(a).await.is_ok() {
@@ -140,7 +168,11 @@ pub async fn spawn_workers(php_dir: &Path, n: usize, extra: &[String]) -> Result
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    Ok(PhpWorkers { pool: Arc::new(FcgiPool::new(addrs)), extra: extra.to_vec(), _cancel: tx })
+    Ok(PhpWorkers {
+        pool: Arc::new(FcgiPool::new(addrs)),
+        extra: extra.to_vec(),
+        _cancel: tx,
+    })
 }
 
 #[cfg(test)]

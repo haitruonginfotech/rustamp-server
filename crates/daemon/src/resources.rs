@@ -2,7 +2,7 @@
 //! Windows only: one PowerShell call reads the performance counters (already percentages and bytes, no sampling maths needed).
 //! The sampler runs only while the UI is asking, so an idle app costs nothing.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -25,7 +25,10 @@ $gpu=(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name
 [pscustomobject]@{cores=$cores;cpu=[double]$cpu;ram_total=[double]$os.TotalVisibleMemorySize*1024;ram_free=[double]$os.FreePhysicalMemory*1024;vram_used=[double]$vused;vram_total=[double]$vtotal;gpu=[string]$gpu;procs=$procs;gmem=$gmem;geng=$geng} | ConvertTo-Json -Compress -Depth 4"#;
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn arr(v: &Value, k: &str) -> Vec<Value> {
@@ -52,7 +55,12 @@ fn group(name: &str) -> &'static str {
         "nginx" | "httpd" | "apache" => "Web server",
         "node" | "npm" | "python" | "pythonw" | "py" | "uvicorn" | "gunicorn" => "Apps",
         "rustampd" | "rustamp" => "RUSTAMP daemon",
-        n if n.starts_with("rustamp-desktop") || n.starts_with("rustamp server") || n == "msedgewebview2" => "Desktop app",
+        n if n.starts_with("rustamp-desktop")
+            || n.starts_with("rustamp server")
+            || n == "msedgewebview2" =>
+        {
+            "Desktop app"
+        }
         _ => "Other",
     }
 }
@@ -70,7 +78,12 @@ pub fn build(raw: &Value, self_pid: u32) -> Value {
     for p in &procs {
         parent.insert(num(p, "pid") as u32, num(p, "ppid") as u32);
     }
-    let roots: HashSet<u32> = procs.iter().filter(|p| is_desktop_root(p["name"].as_str().unwrap_or(""))).map(|p| num(p, "pid") as u32).chain([self_pid]).collect();
+    let roots: HashSet<u32> = procs
+        .iter()
+        .filter(|p| is_desktop_root(p["name"].as_str().unwrap_or("")))
+        .map(|p| num(p, "pid") as u32)
+        .chain([self_pid])
+        .collect();
     let ours = |mut pid: u32| {
         for _ in 0..32 {
             if roots.contains(&pid) {
@@ -112,7 +125,10 @@ pub fn build(raw: &Value, self_pid: u32) -> Value {
         }
         let name = p["name"].as_str().unwrap_or("");
         let (cpu, mem) = (num(p, "cpu") / cores, num(p, "mem"));
-        let (vr, gp) = (vram.get(&pid).copied().unwrap_or(0.0), gpu_pct.get(&pid).copied().unwrap_or(0.0));
+        let (vr, gp) = (
+            vram.get(&pid).copied().unwrap_or(0.0),
+            gpu_pct.get(&pid).copied().unwrap_or(0.0),
+        );
         let g = groups.entry(group(name)).or_default();
         g.0 += 1;
         g.1 += cpu;
@@ -125,7 +141,11 @@ pub fn build(raw: &Value, self_pid: u32) -> Value {
         tgpu += gp;
         list.push(json!({ "pid": pid, "name": base(name), "group": group(name), "cpu": (cpu * 10.0).round() / 10.0, "mem": mem, "vram": vr, "gpu": (gp * 10.0).round() / 10.0 }));
     }
-    list.sort_by(|a, b| num(b, "mem").partial_cmp(&num(a, "mem")).unwrap_or(std::cmp::Ordering::Equal));
+    list.sort_by(|a, b| {
+        num(b, "mem")
+            .partial_cmp(&num(a, "mem"))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     list.truncate(12);
     let ram_total = num(raw, "ram_total");
     let sys_gpu = sys_eng.values().cloned().fold(0.0, f64::max);
@@ -141,7 +161,14 @@ pub fn build(raw: &Value, self_pid: u32) -> Value {
 #[cfg(windows)]
 async fn sample() -> Option<Value> {
     let out = tokio::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", SCRIPT])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ])
         .creation_flags(0x0800_0000)
         .output()
         .await
@@ -173,7 +200,11 @@ pub fn snapshot() -> Value {
             }
         });
     });
-    LATEST.lock().unwrap().clone().unwrap_or_else(|| json!({ "ready": false }))
+    LATEST
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| json!({ "ready": false }))
 }
 
 #[cfg(test)]
@@ -204,8 +235,19 @@ mod tests {
         assert_eq!(r["app"]["gpu"], 8.0);
         assert_eq!(r["system"]["gpu"], 48.0);
         assert_eq!(r["system"]["ram_used"], 10e9);
-        let names: Vec<&str> = r["groups"].as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap()).collect();
+        let names: Vec<&str> = r["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap())
+            .collect();
         assert_eq!(names, ["Database", "Desktop app", "PHP", "RUSTAMP daemon"]);
-        assert!(!r["procs"].as_array().unwrap().iter().any(|p| p["name"] == "chrome"));
+        assert!(
+            !r["procs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "chrome")
+        );
     }
 }

@@ -25,19 +25,71 @@ pub struct Kind {
 }
 
 pub const KINDS: [Kind; 6] = [
-    Kind { id: "mysql", exe: "mysqld.exe", laragon: &["mysql"], local_prefix: "mysql-", dl_prefix: "mysql-", include: "", exclude: "mariadb" },
-    Kind { id: "mariadb", exe: "mariadbd.exe", laragon: &["mariadb", "mysql"], local_prefix: "mariadb-", dl_prefix: "mariadb-", include: "mariadb", exclude: "" },
-    Kind { id: "nginx", exe: "nginx.exe", laragon: &["nginx"], local_prefix: "nginx-", dl_prefix: "nginx-", include: "", exclude: "" },
-    Kind { id: "apache", exe: "httpd.exe", laragon: &["apache"], local_prefix: "apache-", dl_prefix: "httpd-", include: "", exclude: "" },
+    Kind {
+        id: "mysql",
+        exe: "mysqld.exe",
+        laragon: &["mysql"],
+        local_prefix: "mysql-",
+        dl_prefix: "mysql-",
+        include: "",
+        exclude: "mariadb",
+    },
+    Kind {
+        id: "mariadb",
+        exe: "mariadbd.exe",
+        laragon: &["mariadb", "mysql"],
+        local_prefix: "mariadb-",
+        dl_prefix: "mariadb-",
+        include: "mariadb",
+        exclude: "",
+    },
+    Kind {
+        id: "nginx",
+        exe: "nginx.exe",
+        laragon: &["nginx"],
+        local_prefix: "nginx-",
+        dl_prefix: "nginx-",
+        include: "",
+        exclude: "",
+    },
+    Kind {
+        id: "apache",
+        exe: "httpd.exe",
+        laragon: &["apache"],
+        local_prefix: "apache-",
+        dl_prefix: "httpd-",
+        include: "",
+        exclude: "",
+    },
     // LocalWP ships neither of these, so only Laragon is scanned.
-    Kind { id: "nodejs", exe: "node.exe", laragon: &["nodejs"], local_prefix: "", dl_prefix: "node-", include: "", exclude: "" },
-    Kind { id: "python", exe: "python.exe", laragon: &["python"], local_prefix: "", dl_prefix: "python-", include: "", exclude: "" },
+    Kind {
+        id: "nodejs",
+        exe: "node.exe",
+        laragon: &["nodejs"],
+        local_prefix: "",
+        dl_prefix: "node-",
+        include: "",
+        exclude: "",
+    },
+    Kind {
+        id: "python",
+        exe: "python.exe",
+        laragon: &["python"],
+        local_prefix: "",
+        dl_prefix: "python-",
+        include: "",
+        exclude: "",
+    },
 ];
 
 impl Kind {
     /// `mysqld.exe` on Windows, `mysqld` elsewhere (lets the same code run in Linux tests).
     pub fn exe_name(&self) -> String {
-        if cfg!(windows) { self.exe.to_string() } else { self.exe.trim_end_matches(".exe").to_string() }
+        if cfg!(windows) {
+            self.exe.to_string()
+        } else {
+            self.exe.trim_end_matches(".exe").to_string()
+        }
     }
 }
 
@@ -66,11 +118,28 @@ pub struct External {
 
 /// Where the executable sits inside a build folder (Laragon: root or `bin`; LocalWP: `bin\win64\bin`...).
 pub fn find_exe(build: &Path, exe: &str) -> Option<PathBuf> {
-    ["", "bin", "bin/win64", "bin/win64/bin", "bin/win32", "bin/win32/bin"].iter().map(|s| build.join(s).join(exe)).find(|p| p.is_file())
+    [
+        "",
+        "bin",
+        "bin/win64",
+        "bin/win64/bin",
+        "bin/win32",
+        "bin/win32/bin",
+    ]
+    .iter()
+    .map(|s| build.join(s).join(exe))
+    .find(|p| p.is_file())
 }
 
 fn subdirs(p: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(p).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default()
+    std::fs::read_dir(p)
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn installed(bin_dir: &Path, k: &Kind, default: Option<&str>) -> Vec<Item> {
@@ -82,11 +151,23 @@ pub fn installed(bin_dir: &Path, k: &Kind, default: Option<&str>) -> Vec<Item> {
                 return None;
             }
             let exe = find_exe(&p, &k.exe_name())?;
-            Some(Item { version: version_of(&id), id, dir: p, exe, is_default: false })
+            Some(Item {
+                version: version_of(&id),
+                id,
+                dir: p,
+                exe,
+                is_default: false,
+            })
         })
         .collect();
-    out.sort_by(|a, b| version_key(&b.version).cmp(&version_key(&a.version)).then(a.id.cmp(&b.id)));
-    let pick = default.and_then(|d| out.iter().position(|i| i.id == d)).unwrap_or(0);
+    out.sort_by(|a, b| {
+        version_key(&b.version)
+            .cmp(&version_key(&a.version))
+            .then(a.id.cmp(&b.id))
+    });
+    let pick = default
+        .and_then(|d| out.iter().position(|i| i.id == d))
+        .unwrap_or(0);
     if let Some(i) = out.get_mut(pick) {
         i.is_default = true;
     }
@@ -98,11 +179,19 @@ pub fn discover(k: &Kind) -> Vec<External> {
     let mut roots: Vec<(PathBuf, &'static str, Option<&'static str>)> = vec![];
     for d in ["C", "D", "E"] {
         for l in k.laragon {
-            roots.push((PathBuf::from(format!("{d}:\\laragon\\bin\\{l}")), "Laragon", None));
+            roots.push((
+                PathBuf::from(format!("{d}:\\laragon\\bin\\{l}")),
+                "Laragon",
+                None,
+            ));
         }
     }
     if let (Some(a), false) = (std::env::var_os("APPDATA"), k.local_prefix.is_empty()) {
-        roots.push((PathBuf::from(a).join("Local").join("lightning-services"), "LocalWP", Some(k.local_prefix)));
+        roots.push((
+            PathBuf::from(a).join("Local").join("lightning-services"),
+            "LocalWP",
+            Some(k.local_prefix),
+        ));
     }
     let mut out = vec![];
     for (root, origin, prefix) in roots {
@@ -112,11 +201,18 @@ pub fn discover(k: &Kind) -> Vec<External> {
                 continue;
             }
             let lower = name.to_ascii_lowercase();
-            if (!k.include.is_empty() && !lower.starts_with(k.include)) || (!k.exclude.is_empty() && lower.starts_with(k.exclude)) {
+            if (!k.include.is_empty() && !lower.starts_with(k.include))
+                || (!k.exclude.is_empty() && lower.starts_with(k.exclude))
+            {
                 continue;
             }
             if let Some(exe) = find_exe(&p, &k.exe_name()) {
-                out.push(External { version: version_of(name), build: p, exe, origin });
+                out.push(External {
+                    version: version_of(name),
+                    build: p,
+                    exe,
+                    origin,
+                });
             }
         }
     }
@@ -133,9 +229,14 @@ pub enum Check {
     Sha256(String),
     Md5(String),
     /// A `SHASUMS256.txt`-style file listing `<hex>  <name>` lines.
-    Sums { url: String, name: String },
+    Sums {
+        url: String,
+        name: String,
+    },
     /// A NuGet package: the SHA-512 is in the package's catalog entry, reached through the registration URL.
-    Nuget { registration: String },
+    Nuget {
+        registration: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -177,13 +278,26 @@ pub fn parse_nginx(html: &str) -> Vec<Release> {
     let mut legacy = 0;
     for part in html.split("<h4>").skip(1) {
         let head = part.split("</h4>").next().unwrap_or("");
-        let channel = if head.starts_with("Mainline") { "Mainline" } else if head.starts_with("Stable") { "Stable" } else if head.starts_with("Legacy") { "Legacy" } else { continue };
+        let channel = if head.starts_with("Mainline") {
+            "Mainline"
+        } else if head.starts_with("Stable") {
+            "Stable"
+        } else if head.starts_with("Legacy") {
+            "Legacy"
+        } else {
+            continue;
+        };
         let mut rest = part;
         while let Some(i) = rest.find("/download/nginx-") {
             rest = &rest[i + "/download/nginx-".len()..];
-            let Some(end) = rest.find(".zip\"") else { break };
+            let Some(end) = rest.find(".zip\"") else {
+                break;
+            };
             let v = &rest[..end];
-            if !v.chars().all(|c| c.is_ascii_digit() || c == '.') || v.matches('.').count() < 2 || v.starts_with('.') {
+            if !v.chars().all(|c| c.is_ascii_digit() || c == '.')
+                || v.matches('.').count() < 2
+                || v.starts_with('.')
+            {
                 continue;
             }
             if channel == "Legacy" {
@@ -195,7 +309,14 @@ pub fn parse_nginx(html: &str) -> Vec<Release> {
             if out.iter().any(|r| r.version == v) {
                 continue;
             }
-            out.push(Release { version: v.to_string(), channel: channel.into(), id: format!("nginx-{v}"), url: format!("https://nginx.org/download/nginx-{v}.zip"), size: String::new(), check: Check::None });
+            out.push(Release {
+                version: v.to_string(),
+                channel: channel.into(),
+                id: format!("nginx-{v}"),
+                url: format!("https://nginx.org/download/nginx-{v}.zip"),
+                size: String::new(),
+                check: Check::None,
+            });
             if channel != "Legacy" {
                 break; // one build per Mainline / Stable section
             }
@@ -211,13 +332,24 @@ pub fn parse_node(json: &str) -> Result<Vec<Release>, String> {
     let mut seen_major: Vec<u32> = vec![];
     let mut out: Vec<Release> = vec![];
     for e in arr {
-        let Some(ver) = e["version"].as_str().and_then(|s| s.strip_prefix('v')) else { continue };
-        let plain = ver.split('.').count() == 3 && ver.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-        let has_zip = e["files"].as_array().is_some_and(|f| f.iter().any(|x| x == "win-x64-zip"));
+        let Some(ver) = e["version"].as_str().and_then(|s| s.strip_prefix('v')) else {
+            continue;
+        };
+        let plain = ver.split('.').count() == 3
+            && ver
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        let has_zip = e["files"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|x| x == "win-x64-zip"));
         if !plain || !has_zip {
             continue;
         }
-        let major: u32 = ver.split('.').next().and_then(|m| m.parse().ok()).unwrap_or(0);
+        let major: u32 = ver
+            .split('.')
+            .next()
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(0);
         if seen_major.contains(&major) {
             continue;
         }
@@ -233,14 +365,19 @@ pub fn parse_node(json: &str) -> Result<Vec<Release>, String> {
         let id = format!("node-v{ver}-win-x64");
         out.push(Release {
             version: ver.to_string(),
-            channel: lts.map(|n| format!("LTS {n}")).unwrap_or_else(|| "Current".into()),
+            channel: lts
+                .map(|n| format!("LTS {n}"))
+                .unwrap_or_else(|| "Current".into()),
             url: format!("https://nodejs.org/dist/v{ver}/{id}.zip"),
             size: String::new(),
-            check: Check::Sums { url: format!("https://nodejs.org/dist/v{ver}/SHASUMS256.txt"), name: format!("{id}.zip") },
+            check: Check::Sums {
+                url: format!("https://nodejs.org/dist/v{ver}/SHASUMS256.txt"),
+                name: format!("{id}.zip"),
+            },
             id,
         });
     }
-    out.sort_by(|a, b| version_key(&b.version).cmp(&version_key(&a.version)));
+    out.sort_by_key(|a| std::cmp::Reverse(version_key(&a.version)));
     Ok(out)
 }
 
@@ -254,7 +391,10 @@ pub fn parse_mysql_series(html: &str) -> Vec<String> {
         let Some(q) = rest.find('"') else { break };
         let series = &rest[..q];
         let label = rest[q..].split("</option>").next().unwrap_or("");
-        if series.split('.').count() == 2 && series.bytes().all(|b| b.is_ascii_digit() || b == b'.') && (label.contains("LTS") || series == "8.0") {
+        if series.split('.').count() == 2
+            && series.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && (label.contains("LTS") || series == "8.0")
+        {
             out.push(series.to_string());
         }
     }
@@ -266,19 +406,43 @@ pub fn parse_mysql_page(html: &str, series: &str) -> Option<Release> {
     let flat: String = html.split_whitespace().collect::<Vec<_>>().join(" ");
     let row = flat.find("ZIP Archive</b></td>")?;
     let after = &flat[row..];
-    let ver = after.split("<td class=\"col3\">").nth(1)?.split('<').next()?.trim().to_string();
-    let size = after.split("<td class=\"col4\">").nth(1)?.split('<').next()?.trim().to_string();
+    let ver = after
+        .split("<td class=\"col3\">")
+        .nth(1)?
+        .split('<')
+        .next()?
+        .trim()
+        .to_string();
+    let size = after
+        .split("<td class=\"col4\">")
+        .nth(1)?
+        .split('<')
+        .next()?
+        .trim()
+        .to_string();
     if ver.is_empty() || !ver.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
     let file = format!("mysql-{ver}-winx64.zip");
-    let md5 = after.split(&format!("({file})")).nth(1)?.split("class=\"md5\">").nth(1)?.split('<').next()?.trim().to_ascii_lowercase();
+    let md5 = after
+        .split(&format!("({file})"))
+        .nth(1)?
+        .split("class=\"md5\">")
+        .nth(1)?
+        .split('<')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
     if md5.len() != 32 {
         return None;
     }
     let lts = flat.contains(&format!("{ver} LTS"));
     Some(Release {
-        channel: if lts { format!("{series} LTS") } else { series.to_string() },
+        channel: if lts {
+            format!("{series} LTS")
+        } else {
+            series.to_string()
+        },
         id: format!("mysql-{ver}-winx64"),
         url: format!("https://cdn.mysql.com/Downloads/MySQL-{series}/{file}"),
         version: ver,
@@ -291,8 +455,14 @@ pub fn parse_mysql_page(html: &str, series: &str) -> Option<Release> {
 pub fn parse_mariadb_series(json: &str) -> Result<Vec<String>, String> {
     let v: Value = serde_json::from_str(json).map_err(|e| format!("bad MariaDB list: {e}"))?;
     let arr = v["major_releases"].as_array().ok_or("bad MariaDB list")?;
-    let mut out: Vec<String> = arr.iter().filter(|r| r["release_status"] == "Stable" && r["release_support_type"] == "Long Term Support").filter_map(|r| r["release_id"].as_str().map(String::from)).collect();
-    out.sort_by(|a, b| version_key(b).cmp(&version_key(a)));
+    let mut out: Vec<String> = arr
+        .iter()
+        .filter(|r| {
+            r["release_status"] == "Stable" && r["release_support_type"] == "Long Term Support"
+        })
+        .filter_map(|r| r["release_id"].as_str().map(String::from))
+        .collect();
+    out.sort_by_key(|a| std::cmp::Reverse(version_key(a)));
     out.truncate(4);
     Ok(out)
 }
@@ -303,15 +473,37 @@ pub fn parse_mariadb_release(json: &str, series: &str) -> Option<Release> {
     let mut best: Option<(Vec<u32>, String, String, String)> = None;
     for (ver, r) in rels {
         let want = format!("mariadb-{ver}-winx64.zip");
-        let Some(f) = r["files"].as_array().and_then(|a| a.iter().find(|f| f["file_name"] == want.as_str())) else { continue };
-        let (Some(sha), Some(url)) = (f["checksum"]["sha256sum"].as_str(), f["file_download_url"].as_str()) else { continue };
+        let Some(f) = r["files"]
+            .as_array()
+            .and_then(|a| a.iter().find(|f| f["file_name"] == want.as_str()))
+        else {
+            continue;
+        };
+        let (Some(sha), Some(url)) = (
+            f["checksum"]["sha256sum"].as_str(),
+            f["file_download_url"].as_str(),
+        ) else {
+            continue;
+        };
         let key = version_key(ver);
         if best.as_ref().is_none_or(|b| key > b.0) {
-            best = Some((key, ver.clone(), sha.to_ascii_lowercase(), url.replacen("http://", "https://", 1)));
+            best = Some((
+                key,
+                ver.clone(),
+                sha.to_ascii_lowercase(),
+                url.replacen("http://", "https://", 1),
+            ));
         }
     }
     let (_, ver, sha, url) = best?;
-    Some(Release { id: format!("mariadb-{ver}-winx64"), channel: format!("{series} LTS"), version: ver, url, size: String::new(), check: Check::Sha256(sha) })
+    Some(Release {
+        id: format!("mariadb-{ver}-winx64"),
+        channel: format!("{series} LTS"),
+        version: ver,
+        url,
+        size: String::new(),
+        check: Check::Sha256(sha),
+    })
 }
 
 /// The newest patch of each of the 4 newest Python 3.x lines, from the NuGet `python` package (published by the Python Software Foundation).
@@ -322,7 +514,12 @@ pub fn parse_python(json: &str) -> Result<Vec<Release>, String> {
     let mut best: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
     for x in all.iter().filter_map(Value::as_str) {
         let parts: Vec<&str> = x.split('.').collect();
-        if parts.len() != 3 || !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) || parts[0] != "3" {
+        if parts.len() != 3
+            || !parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            || parts[0] != "3"
+        {
             continue; // pre-releases ("3.14.0-rc1") and the old 4-part builds are skipped
         }
         let k = version_key(x);
@@ -340,21 +537,34 @@ pub fn parse_python(json: &str) -> Result<Vec<Release>, String> {
             Release {
                 id: format!("python-{ver}"),
                 channel: format!("3.{minor}"),
-                url: format!("https://api.nuget.org/v3-flatcontainer/python/{ver}/python.{ver}.nupkg"),
+                url: format!(
+                    "https://api.nuget.org/v3-flatcontainer/python/{ver}/python.{ver}.nupkg"
+                ),
                 size: String::new(),
-                check: Check::Nuget { registration: format!("https://api.nuget.org/v3/registration5-semver1/python/{ver}.json") },
+                check: Check::Nuget {
+                    registration: format!(
+                        "https://api.nuget.org/v3/registration5-semver1/python/{ver}.json"
+                    ),
+                },
                 version: ver,
             }
         })
         .collect();
-    out.sort_by(|a, b| version_key(&b.version).cmp(&version_key(&a.version)));
+    out.sort_by_key(|a| std::cmp::Reverse(version_key(&a.version)));
     Ok(out)
 }
 
 async fn get_text(url: &str) -> Result<String, String> {
-    let out = phpman::curl().args(["-fsSL", "--max-time", "60", url]).output().await.map_err(|e| format!("cannot run curl ({e}). Windows 10+ ships curl.exe."))?;
+    let out = phpman::curl()
+        .args(["-fsSL", "--max-time", "60", url])
+        .output()
+        .await
+        .map_err(|e| format!("cannot run curl ({e}). Windows 10+ ships curl.exe."))?;
     if !out.status.success() {
-        return Err(format!("cannot reach {url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "cannot reach {url}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -363,12 +573,17 @@ pub async fn fetch_releases(k: &Kind) -> Result<Vec<Release>, String> {
     let list = match k.id {
         "nginx" => parse_nginx(&get_text("https://nginx.org/en/download.html").await?),
         "nodejs" => parse_node(&get_text("https://nodejs.org/dist/index.json").await?)?,
-        "python" => parse_python(&get_text("https://api.nuget.org/v3-flatcontainer/python/index.json").await?)?,
+        "python" => parse_python(
+            &get_text("https://api.nuget.org/v3-flatcontainer/python/index.json").await?,
+        )?,
         "mysql" => {
             let first = get_text("https://dev.mysql.com/downloads/mysql/?os=3").await?;
             let mut out = vec![];
             for series in parse_mysql_series(&first) {
-                let html = get_text(&format!("https://dev.mysql.com/downloads/mysql/?version={series}&os=3")).await?;
+                let html = get_text(&format!(
+                    "https://dev.mysql.com/downloads/mysql/?version={series}&os=3"
+                ))
+                .await?;
                 if let Some(r) = parse_mysql_page(&html, &series) {
                     out.push(r);
                 }
@@ -377,8 +592,13 @@ pub async fn fetch_releases(k: &Kind) -> Result<Vec<Release>, String> {
         }
         "mariadb" => {
             let mut out = vec![];
-            for series in parse_mariadb_series(&get_text("https://downloads.mariadb.org/rest-api/mariadb/").await?)? {
-                let body = get_text(&format!("https://downloads.mariadb.org/rest-api/mariadb/{series}/")).await?;
+            for series in parse_mariadb_series(
+                &get_text("https://downloads.mariadb.org/rest-api/mariadb/").await?,
+            )? {
+                let body = get_text(&format!(
+                    "https://downloads.mariadb.org/rest-api/mariadb/{series}/"
+                ))
+                .await?;
                 if let Some(r) = parse_mariadb_release(&body, &series) {
                     out.push(r);
                 }
@@ -387,7 +607,11 @@ pub async fn fetch_releases(k: &Kind) -> Result<Vec<Release>, String> {
         }
         _ => return Err("downloads for this runtime are not available yet".into()),
     };
-    if list.is_empty() { Err("the publisher's list was empty or its layout changed".into()) } else { Ok(list) }
+    if list.is_empty() {
+        Err("the publisher's list was empty or its layout changed".into())
+    } else {
+        Ok(list)
+    }
 }
 
 /// The hash for `name` out of a `SHASUMS256.txt` body (`<hex>  <file>` per line).
@@ -429,15 +653,31 @@ async fn expected_hash(check: &Check) -> Result<Option<(Algo, String)>, String> 
         Check::None => None,
         Check::Sha256(h) => Some((Algo::Sha256, h.clone())),
         Check::Md5(h) => Some((Algo::Md5, h.clone())),
-        Check::Sums { url, name } => Some((Algo::Sha256, sha_from_sums(&get_text(url).await?, name).ok_or("the publisher's checksum list has no entry for this file")?)),
+        Check::Sums { url, name } => Some((
+            Algo::Sha256,
+            sha_from_sums(&get_text(url).await?, name)
+                .ok_or("the publisher's checksum list has no entry for this file")?,
+        )),
         Check::Nuget { registration } => {
-            let reg: Value = serde_json::from_str(&get_text(registration).await?).map_err(|e| e.to_string())?;
-            let entry = reg["catalogEntry"].as_str().ok_or("NuGet has no catalog entry for this package")?;
-            let cat: Value = serde_json::from_str(&get_text(entry).await?).map_err(|e| e.to_string())?;
+            let reg: Value =
+                serde_json::from_str(&get_text(registration).await?).map_err(|e| e.to_string())?;
+            let entry = reg["catalogEntry"]
+                .as_str()
+                .ok_or("NuGet has no catalog entry for this package")?;
+            let cat: Value =
+                serde_json::from_str(&get_text(entry).await?).map_err(|e| e.to_string())?;
             if cat["packageHashAlgorithm"] != "SHA512" {
                 return Err("NuGet reports an unexpected hash type".into());
             }
-            Some((Algo::Sha512, b64_to_hex(cat["packageHash"].as_str().ok_or("NuGet has no package hash")?).ok_or("bad NuGet hash")?))
+            Some((
+                Algo::Sha512,
+                b64_to_hex(
+                    cat["packageHash"]
+                        .as_str()
+                        .ok_or("NuGet has no package hash")?,
+                )
+                .ok_or("bad NuGet hash")?,
+            ))
         }
     })
 }
@@ -472,7 +712,17 @@ pub async fn install(jobs: std::sync::Arc<Jobs>, bin_dir: PathBuf, k: &'static K
         if matches!(g.get(&rel.id), Some(j) if !matches!(j.state, "done" | "error")) {
             return;
         }
-        g.insert(rel.id.clone(), Job { id: rel.id.clone(), version: rel.version.clone(), state: "downloading", received: 0, total: 0, error: None });
+        g.insert(
+            rel.id.clone(),
+            Job {
+                id: rel.id.clone(),
+                version: rel.version.clone(),
+                state: "downloading",
+                received: 0,
+                total: 0,
+                error: None,
+            },
+        );
     }
     match install_inner(&jobs, &bin_dir, k, &rel).await {
         Ok(()) => phpman::set(&jobs, &rel.id, |j| j.state = "done"),
@@ -499,7 +749,13 @@ async fn install_inner(jobs: &Jobs, bin_dir: &Path, k: &Kind, rel: &Release) -> 
     let part = tmp.join(format!("{}.zip.part", rel.id));
     let _ = std::fs::remove_file(&part);
 
-    let mut child = phpman::curl().args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"]).arg(&part).arg(&rel.url).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run curl: {e}"))?;
+    let mut child = phpman::curl()
+        .args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"])
+        .arg(&part)
+        .arg(&rel.url)
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run curl: {e}"))?;
     let status = loop {
         tokio::select! {
             st = child.wait() => break st.map_err(|e| e.to_string())?,
@@ -517,10 +773,15 @@ async fn install_inner(jobs: &Jobs, bin_dir: &Path, k: &Kind, rel: &Release) -> 
     if let Some((algo, want)) = want {
         phpman::set(jobs, &rel.id, |j| j.state = "verifying");
         let p2 = part.clone();
-        let got = tokio::task::spawn_blocking(move || hash_file(&p2, algo)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let got = tokio::task::spawn_blocking(move || hash_file(&p2, algo))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
         if got != want {
             let _ = std::fs::remove_file(&part);
-            return Err(format!("checksum mismatch (expected {want}, got {got}); file discarded"));
+            return Err(format!(
+                "checksum mismatch (expected {want}, got {got}); file discarded"
+            ));
         }
     }
 
@@ -531,7 +792,9 @@ async fn install_inner(jobs: &Jobs, bin_dir: &Path, k: &Kind, rel: &Release) -> 
     let res = async {
         phpman::extract(&part, &staging).await?;
         // The archives hold one top-level folder (`nginx-1.30.8`, `mysql-8.4.13.1-winx64`, NuGet's `tools`); fall back to the root itself.
-        let top = subdirs(&staging).into_iter().find(|d| find_exe(d, &k.exe_name()).is_some());
+        let top = subdirs(&staging)
+            .into_iter()
+            .find(|d| find_exe(d, &k.exe_name()).is_some());
         let src = match top {
             Some(d) => d,
             None if find_exe(&staging, &k.exe_name()).is_some() => staging.clone(),
@@ -557,8 +820,20 @@ mod tests {
 <h4>Legacy versions</h4><table><tr><td><a href="/download/nginx-1.28.3.zip">w</a></td></tr></table><table><tr><td><a href="/download/nginx-1.26.3.zip">w</a></td></tr></table>
 <table><tr><td><a href="/download/nginx-1.24.0.zip">w</a></td></tr></table><table><tr><td><a href="/download/nginx-1.22.1.zip">w</a></td></tr></table><h4>Source Code</h4>"#;
         let n = parse_nginx(html);
-        let got: Vec<_> = n.iter().map(|r| (r.version.as_str(), r.channel.as_str())).collect();
-        assert_eq!(got, [("1.31.10", "Mainline"), ("1.30.8", "Stable"), ("1.28.3", "Legacy"), ("1.26.3", "Legacy"), ("1.24.0", "Legacy")]);
+        let got: Vec<_> = n
+            .iter()
+            .map(|r| (r.version.as_str(), r.channel.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("1.31.10", "Mainline"),
+                ("1.30.8", "Stable"),
+                ("1.28.3", "Legacy"),
+                ("1.26.3", "Legacy"),
+                ("1.24.0", "Legacy")
+            ]
+        );
         assert_eq!(n[0].url, "https://nginx.org/download/nginx-1.31.10.zip");
         assert!(!n[0].verifiable());
 
@@ -567,13 +842,36 @@ mod tests {
 {"version":"v25.9.0","lts":false,"files":["win-x64-zip"]},{"version":"v24.23.0","lts":"Krypton","files":["win-x64-zip"]},
 {"version":"v22.23.5","lts":"Jod","files":["win-x64-7z"]},{"version":"v22.23.4","lts":"Jod","files":["win-x64-zip"]}]"#;
         let l = parse_node(js).unwrap();
-        let got: Vec<_> = l.iter().map(|r| (r.version.as_str(), r.channel.as_str())).collect();
+        let got: Vec<_> = l
+            .iter()
+            .map(|r| (r.version.as_str(), r.channel.as_str()))
+            .collect();
         // alpha skipped; v26 is the newest and LTS; v25 is an old non-LTS line; v22 falls back to the build that has a zip.
-        assert_eq!(got, [("26.14.0", "LTS Lithium"), ("24.23.0", "LTS Krypton"), ("22.23.4", "LTS Jod")]);
+        assert_eq!(
+            got,
+            [
+                ("26.14.0", "LTS Lithium"),
+                ("24.23.0", "LTS Krypton"),
+                ("22.23.4", "LTS Jod")
+            ]
+        );
         assert_eq!(l[0].id, "node-v26.14.0-win-x64");
-        assert_eq!(l[0].check, Check::Sums { url: "https://nodejs.org/dist/v26.14.0/SHASUMS256.txt".into(), name: "node-v26.14.0-win-x64.zip".into() });
-        let sums = format!("{}  node-v26.14.0-win-x64.zip\n{}  other.zip\n", "a".repeat(64), "b".repeat(64));
-        assert_eq!(sha_from_sums(&sums, "node-v26.14.0-win-x64.zip"), Some("a".repeat(64)));
+        assert_eq!(
+            l[0].check,
+            Check::Sums {
+                url: "https://nodejs.org/dist/v26.14.0/SHASUMS256.txt".into(),
+                name: "node-v26.14.0-win-x64.zip".into()
+            }
+        );
+        let sums = format!(
+            "{}  node-v26.14.0-win-x64.zip\n{}  other.zip\n",
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        assert_eq!(
+            sha_from_sums(&sums, "node-v26.14.0-win-x64.zip"),
+            Some("a".repeat(64))
+        );
         assert_eq!(sha_from_sums(&sums, "missing.zip"), None);
     }
 
@@ -588,17 +886,41 @@ mod tests {
 <tr > <td class="sub-text">(mysql-8.4.13.1-winx64.zip)</td> <td class="sub-text"> MD5: <code class="md5">D05E97A33B1BB0F49D88F09447BC3F9C</code> | sig</td></tr>
 <tr class="alt"> <td class="col1"><b>Windows (x86, 64-bit), ZIP Archive<br/>Debug Binaries</b></td><td class="col3">8.4.13.1</td>"#;
         let r = parse_mysql_page(&format!("{page} 8.4.13.1 LTS"), "8.4").unwrap();
-        assert_eq!((r.version.as_str(), r.id.as_str(), r.size.as_str(), r.channel.as_str()), ("8.4.13.1", "mysql-8.4.13.1-winx64", "268.3M", "8.4 LTS"));
-        assert_eq!(r.url, "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13.1-winx64.zip");
-        assert_eq!(r.check, Check::Md5("d05e97a33b1bb0f49d88f09447bc3f9c".into()));
+        assert_eq!(
+            (
+                r.version.as_str(),
+                r.id.as_str(),
+                r.size.as_str(),
+                r.channel.as_str()
+            ),
+            ("8.4.13.1", "mysql-8.4.13.1-winx64", "268.3M", "8.4 LTS")
+        );
+        assert_eq!(
+            r.url,
+            "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13.1-winx64.zip"
+        );
+        assert_eq!(
+            r.check,
+            Check::Md5("d05e97a33b1bb0f49d88f09447bc3f9c".into())
+        );
         assert!(parse_mysql_page("<html>nothing</html>", "8.4").is_none());
 
         let top = r#"{"major_releases":[{"release_id":"13.2","release_status":"RC","release_support_type":"Rolling"},{"release_id":"12.3","release_status":"Stable","release_support_type":"Long Term Support"},{"release_id":"11.8","release_status":"Stable","release_support_type":"Long Term Support"},{"release_id":"10.11","release_status":"Stable","release_support_type":"Long Term Support"}]}"#;
-        assert_eq!(parse_mariadb_series(top).unwrap(), ["12.3", "11.8", "10.11"]);
+        assert_eq!(
+            parse_mariadb_series(top).unwrap(),
+            ["12.3", "11.8", "10.11"]
+        );
         let rel = r#"{"releases":{"11.8.9":{"files":[{"file_name":"mariadb-11.8.9-winx64.zip","checksum":{"sha256sum":"AA"},"file_download_url":"http://downloads.mariadb.org/x/9.zip"}]},
 "11.8.10":{"files":[{"file_name":"mariadb-11.8.10-winx64-debugsymbols.zip","checksum":{"sha256sum":"CC"},"file_download_url":"http://d/dbg.zip"},{"file_name":"mariadb-11.8.10-winx64.zip","checksum":{"sha256sum":"BB"},"file_download_url":"http://downloads.mariadb.org/x/10.zip"}]}}}"#;
         let m = parse_mariadb_release(rel, "11.8").unwrap();
-        assert_eq!((m.version.as_str(), m.id.as_str(), m.url.as_str()), ("11.8.10", "mariadb-11.8.10-winx64", "https://downloads.mariadb.org/x/10.zip"));
+        assert_eq!(
+            (m.version.as_str(), m.id.as_str(), m.url.as_str()),
+            (
+                "11.8.10",
+                "mariadb-11.8.10-winx64",
+                "https://downloads.mariadb.org/x/10.zip"
+            )
+        );
         assert_eq!(m.check, Check::Sha256("bb".into()));
 
         let py = r#"{"versions":["3.12.9","3.13.0-rc1","3.13.0","3.13.1","3.14.10","3.14.9","3.15.0-b1","3.5.2.1","3.11.9","3.10.5","3.9.1"]}"#;
@@ -606,7 +928,10 @@ mod tests {
         let got: Vec<_> = p.iter().map(|r| r.version.as_str()).collect();
         assert_eq!(got, ["3.14.10", "3.13.1", "3.12.9", "3.11.9"]);
         assert_eq!(p[0].id, "python-3.14.10");
-        assert_eq!(p[0].url, "https://api.nuget.org/v3-flatcontainer/python/3.14.10/python.3.14.10.nupkg");
+        assert_eq!(
+            p[0].url,
+            "https://api.nuget.org/v3-flatcontainer/python/3.14.10/python.3.14.10.nupkg"
+        );
         assert_eq!(b64_to_hex("AQID/w=="), Some("010203ff".into()));
         assert_eq!(b64_to_hex("A$"), None);
     }
@@ -616,14 +941,32 @@ mod tests {
         let root = std::env::temp_dir().join(format!("rustamp-mix-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("laragon").join("bin").join("mysql");
-        for (d, exe) in [("mysql-8.0.30-winx64", "mysqld.exe"), ("mariadb-10.11.2-winx64", "mariadbd.exe")] {
+        for (d, exe) in [
+            ("mysql-8.0.30-winx64", "mysqld.exe"),
+            ("mariadb-10.11.2-winx64", "mariadbd.exe"),
+        ] {
             std::fs::create_dir_all(bin.join(d).join("bin")).unwrap();
             std::fs::write(bin.join(d).join("bin").join(exe), "").unwrap();
             // MariaDB also ships a mysqld.exe; MySQL must still not claim that folder.
             std::fs::write(bin.join(d).join("bin").join("mysqld.exe"), "").unwrap();
         }
         let (my, ma) = (kind("mysql").unwrap(), kind("mariadb").unwrap());
-        let names = |k: &Kind| -> Vec<String> { subdirs(&bin).iter().filter(|p| { let n = p.file_name().unwrap().to_string_lossy().to_ascii_lowercase(); find_exe(p, k.exe).is_some() && (k.include.is_empty() || n.starts_with(k.include)) && (k.exclude.is_empty() || !n.starts_with(k.exclude)) }).map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect() };
+        let names = |k: &Kind| -> Vec<String> {
+            subdirs(&bin)
+                .iter()
+                .filter(|p| {
+                    let n = p
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    find_exe(p, k.exe).is_some()
+                        && (k.include.is_empty() || n.starts_with(k.include))
+                        && (k.exclude.is_empty() || !n.starts_with(k.exclude))
+                })
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
         assert_eq!(names(my), ["mysql-8.0.30-winx64"]);
         assert_eq!(names(ma), ["mariadb-10.11.2-winx64"]);
         let _ = std::fs::remove_dir_all(&root);
@@ -635,25 +978,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let k = kind("mysql").unwrap();
         let a = root.join("mysql-8.4.3-winx64").join("bin");
-        let b = root.join("mysql-8.0.1").join("bin").join("win64").join("bin");
+        let b = root
+            .join("mysql-8.0.1")
+            .join("bin")
+            .join("win64")
+            .join("bin");
         for d in [&a, &b] {
             std::fs::create_dir_all(d).unwrap();
             std::fs::write(d.join(k.exe_name()), "").unwrap();
         }
         std::fs::create_dir_all(root.join("junk")).unwrap();
         let l = installed(&root, k, None);
-        assert_eq!(l.iter().map(|i| i.version.as_str()).collect::<Vec<_>>(), ["8.4.3", "8.0.1"]);
+        assert_eq!(
+            l.iter().map(|i| i.version.as_str()).collect::<Vec<_>>(),
+            ["8.4.3", "8.0.1"]
+        );
         // No configured default: the newest is marked. A configured one wins; an unknown one falls back to the newest.
-        assert_eq!(l.iter().map(|i| i.is_default).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(
+            l.iter().map(|i| i.is_default).collect::<Vec<_>>(),
+            [true, false]
+        );
         let picked = installed(&root, k, Some("mysql-8.0.1"));
-        assert_eq!(picked.iter().map(|i| i.is_default).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(
+            picked.iter().map(|i| i.is_default).collect::<Vec<_>>(),
+            [false, true]
+        );
         assert!(installed(&root, k, Some("gone"))[0].is_default);
-        assert!(kind("redis").is_none() && kind("nginx").unwrap().exe == "nginx.exe" && cfg!(windows) == kind("nginx").unwrap().exe_name().ends_with(".exe"));
+        assert!(
+            kind("redis").is_none()
+                && kind("nginx").unwrap().exe == "nginx.exe"
+                && cfg!(windows) == kind("nginx").unwrap().exe_name().ends_with(".exe")
+        );
         let n = root.join("node-v22.11.0-win-x64");
         std::fs::create_dir_all(&n).unwrap();
         std::fs::write(n.join(kind("nodejs").unwrap().exe_name()), "").unwrap();
-        assert_eq!(installed(&root, kind("nodejs").unwrap(), None)[0].version, "22.11.0");
-        assert!(can_download(kind("nginx").unwrap()) && can_download(kind("python").unwrap()) && !can_download(kind("apache").unwrap()));
+        assert_eq!(
+            installed(&root, kind("nodejs").unwrap(), None)[0].version,
+            "22.11.0"
+        );
+        assert!(
+            can_download(kind("nginx").unwrap())
+                && can_download(kind("python").unwrap())
+                && !can_download(kind("apache").unwrap())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -57,7 +57,11 @@ impl FcgiPool {
         (self.addrs[idx], Lease { pool: self, idx })
     }
 
-    pub async fn request(&self, params: &[(String, String)], body: &[u8]) -> std::io::Result<FcgiResponse> {
+    pub async fn request(
+        &self,
+        params: &[(String, String)],
+        body: &[u8],
+    ) -> std::io::Result<FcgiResponse> {
         let (addr, _lease) = self.lease();
         request(addr, params, body).await
     }
@@ -100,7 +104,11 @@ pub fn encode_params(params: &[(String, String)]) -> Vec<u8> {
     out
 }
 
-pub async fn request(addr: SocketAddr, params: &[(String, String)], body: &[u8]) -> std::io::Result<FcgiResponse> {
+pub async fn request(
+    addr: SocketAddr,
+    params: &[(String, String)],
+    body: &[u8],
+) -> std::io::Result<FcgiResponse> {
     let mut s = TcpStream::connect(addr).await?;
     let mut begin = [0u8; 8];
     begin[1] = 1; // role = RESPONDER (0,1); flags = 0 (close after request)
@@ -150,16 +158,29 @@ pub fn parse_cgi(out: Vec<u8>, stderr: Vec<u8>) -> FcgiResponse {
         if let Some((k, v)) = line.split_once(':') {
             let (k, v) = (k.trim(), v.trim());
             if k.eq_ignore_ascii_case("status") {
-                status = v.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(200);
+                status = v
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(200);
             } else {
                 headers.push((k.to_string(), v.to_string()));
             }
         }
     }
-    if status == 200 && headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("location")) {
+    if status == 200
+        && headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("location"))
+    {
         status = 302;
     }
-    FcgiResponse { status, headers, body, stderr }
+    FcgiResponse {
+        status,
+        headers,
+        body,
+        stderr,
+    }
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -172,7 +193,10 @@ mod tests {
 
     #[test]
     fn cgi_parse() {
-        let r = parse_cgi(b"Status: 404 Not Found\r\nContent-Type: text/html\r\n\r\nnope".to_vec(), vec![]);
+        let r = parse_cgi(
+            b"Status: 404 Not Found\r\nContent-Type: text/html\r\n\r\nnope".to_vec(),
+            vec![],
+        );
         assert_eq!(r.status, 404);
         assert_eq!(r.body, b"nope");
         let r = parse_cgi(b"Location: /x\r\n\r\n".to_vec(), vec![]);

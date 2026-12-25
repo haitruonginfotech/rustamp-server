@@ -8,17 +8,40 @@ async fn list(kind: &'static str) -> Vec<stack::Release> {
     let k = stack::kind(kind).unwrap();
     let list = stack::fetch_releases(k).await.expect("release list");
     assert!(!list.is_empty());
-    eprintln!("{kind}: {:?}", list.iter().map(|r| format!("{} ({}) {}", r.version, r.channel, r.size)).collect::<Vec<_>>());
+    eprintln!(
+        "{kind}: {:?}",
+        list.iter()
+            .map(|r| format!("{} ({}) {}", r.version, r.channel, r.size))
+            .collect::<Vec<_>>()
+    );
     // The file must exist where the list says (HEAD request, follows redirects).
-    let out = std::process::Command::new("curl").args(["-sIL", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "30", &list[0].url]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "200", "{}", list[0].url);
+    let out = std::process::Command::new("curl")
+        .args([
+            "-sIL",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--max-time",
+            "30",
+            &list[0].url,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "200",
+        "{}",
+        list[0].url
+    );
     list
 }
 
 async fn download(kind: &'static str) {
     let k = stack::kind(kind).unwrap();
     let list = list(kind).await;
-    let root = std::env::temp_dir().join(format!("rustamp-stackreal-{kind}-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("rustamp-stackreal-{kind}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let bin = root.join("bin").join(kind);
     let jobs: Arc<rustamp_daemon::phpman::Jobs> = Arc::new(Default::default());
@@ -29,7 +52,13 @@ async fn download(kind: &'static str) {
     let have = stack::installed(&bin, k, None);
     assert_eq!(have.len(), 1, "{have:?}");
     assert_eq!(have[0].id, rel.id);
-    assert!(!root.join("bin").join(kind).join(format!("{}.installing", rel.id)).exists());
+    assert!(
+        !root
+            .join("bin")
+            .join(kind)
+            .join(format!("{}.installing", rel.id))
+            .exists()
+    );
     // A second run refuses to overwrite.
     stack::install(jobs.clone(), bin.clone(), k, rel.clone()).await;
     assert_eq!(jobs.lock().unwrap().get(&rel.id).unwrap().state, "error");

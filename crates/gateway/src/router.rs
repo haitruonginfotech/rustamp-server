@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::PathBuf,
-    sync::{atomic::{AtomicBool, Ordering}, Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::fastcgi::FcgiPool;
@@ -25,12 +28,19 @@ pub struct Mount {
 }
 
 pub fn is_local_host(h: &str) -> bool {
-    matches!(h.trim_start_matches('[').trim_end_matches(']'), "localhost" | "127.0.0.1" | "::1")
+    matches!(
+        h.trim_start_matches('[').trim_end_matches(']'),
+        "localhost" | "127.0.0.1" | "::1"
+    )
 }
 
 /// Host → backend table. Cheap to clone; supports atomic hot reload.
 #[derive(Clone, Default)]
-pub struct Router(Arc<RwLock<HashMap<String, Backend>>>, Arc<RwLock<Vec<Mount>>>, Arc<AtomicBool>);
+pub struct Router(
+    Arc<RwLock<HashMap<String, Backend>>>,
+    Arc<RwLock<Vec<Mount>>>,
+    Arc<AtomicBool>,
+);
 
 impl Router {
     /// While true every request gets a "starting" page: the database, PHP and mail are still coming up.
@@ -47,14 +57,24 @@ impl Router {
         self.0.write().unwrap().remove(&host.to_ascii_lowercase());
     }
     pub fn get(&self, host: &str) -> Option<Backend> {
-        self.0.read().unwrap().get(&host.to_ascii_lowercase()).cloned()
+        self.0
+            .read()
+            .unwrap()
+            .get(&host.to_ascii_lowercase())
+            .cloned()
     }
     pub fn contains(&self, host: &str) -> bool {
-        self.0.read().unwrap().contains_key(&host.to_ascii_lowercase())
+        self.0
+            .read()
+            .unwrap()
+            .contains_key(&host.to_ascii_lowercase())
     }
     /// Replace the whole table in one step (no window where a site is missing).
     pub fn replace_all(&self, table: HashMap<String, Backend>) {
-        *self.0.write().unwrap() = table.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+        *self.0.write().unwrap() = table
+            .into_iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v))
+            .collect();
     }
     pub fn set_mounts(&self, m: Vec<Mount>) {
         *self.1.write().unwrap() = m;
@@ -64,7 +84,17 @@ impl Router {
         if !is_local_host(host) {
             return None;
         }
-        self.1.read().unwrap().iter().find(|m| path == m.prefix || path.strip_prefix(&m.prefix).is_some_and(|r| r.starts_with('/'))).cloned()
+        self.1
+            .read()
+            .unwrap()
+            .iter()
+            .find(|m| {
+                path == m.prefix
+                    || path
+                        .strip_prefix(&m.prefix)
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+            .cloned()
     }
     pub fn has_mount(&self) -> bool {
         !self.1.read().unwrap().is_empty()

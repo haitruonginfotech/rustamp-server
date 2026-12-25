@@ -24,7 +24,8 @@ pub struct Daemon {
     /// Cached official release list (fetched at most every 10 minutes).
     pub releases: Mutex<Option<(Instant, Vec<phpman::Release>)>>,
     /// Release lists of the other runtimes (nginx, nodejs), cached for ten minutes.
-    pub stack_releases: Mutex<std::collections::HashMap<&'static str, (Instant, Vec<crate::stack::Release>)>>,
+    pub stack_releases:
+        Mutex<std::collections::HashMap<&'static str, (Instant, Vec<crate::stack::Release>)>>,
     /// The database server RUSTAMP started (if any).
     pub db: Mutex<Option<crate::dbman::Running>>,
     /// The Mailpit process (mail catcher), when Mail is on.
@@ -51,7 +52,11 @@ struct Inner {
 }
 
 pub fn php_worker_count() -> usize {
-    std::env::var("RUSTAMP_PHP_WORKERS").ok().and_then(|v| v.parse().ok()).filter(|n| (1..=16).contains(n)).unwrap_or(4)
+    std::env::var("RUSTAMP_PHP_WORKERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (1..=16).contains(n))
+        .unwrap_or(4)
 }
 
 impl Daemon {
@@ -73,7 +78,15 @@ impl Daemon {
             gateway: std::sync::Mutex::new(Vec::new()),
             ca,
             router,
-            inner: Mutex::new(Inner { cfg, php: HashMap::new(), apps: HashMap::new(), web: HashMap::new(), web_ports: HashMap::new(), errors: HashMap::new(), tools: Vec::new() }),
+            inner: Mutex::new(Inner {
+                cfg,
+                php: HashMap::new(),
+                apps: HashMap::new(),
+                web: HashMap::new(),
+                web_ports: HashMap::new(),
+                errors: HashMap::new(),
+                tools: Vec::new(),
+            }),
             tls,
         })
     }
@@ -126,7 +139,12 @@ impl Daemon {
             }
         }
         // Give the old processes a moment to let go of their ports before the same ports are used again.
-        tokio::time::sleep(std::time::Duration::from_millis(if web { 1200 } else { 400 })).await;
+        tokio::time::sleep(std::time::Duration::from_millis(if web {
+            1200
+        } else {
+            400
+        }))
+        .await;
         self.reconcile().await;
     }
 
@@ -142,23 +160,39 @@ impl Daemon {
         let stopped_root = self.dir.join("stopped");
         if cfg.sites.iter().any(|s| s.stopped) {
             let _ = std::fs::create_dir_all(&stopped_root);
-            let _ = std::fs::write(stopped_root.join("index.html"), include_str!("stopped.html"));
+            let _ = std::fs::write(
+                stopped_root.join("index.html"),
+                include_str!("stopped.html"),
+            );
         }
         for site in &cfg.sites {
             if site.stopped && !matches!(site.kind, SiteKind::Proxy { .. }) {
                 // Off: workers / app / web-server entry are not kept, so they stop. Visitors get a short "site is off" page.
-                table.insert(site.domain.clone(), Backend::Static { root: stopped_root.clone() });
+                table.insert(
+                    site.domain.clone(),
+                    Backend::Static {
+                        root: stopped_root.clone(),
+                    },
+                );
                 continue;
             }
             match &site.kind {
                 SiteKind::Static { root } => {
                     match self.web_site(&mut g.web_ports, &cfg, site, root, vec![], None, &[]) {
                         Ok(Some((kind, ws))) => {
-                            table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], ws.port)) });
+                            table.insert(
+                                site.domain.clone(),
+                                Backend::Proxy {
+                                    addr: SocketAddr::from(([127, 0, 0, 1], ws.port)),
+                                },
+                            );
                             web_sites.entry(kind).or_default().push(ws);
                         }
                         Ok(None) => {
-                            table.insert(site.domain.clone(), Backend::Static { root: root.clone() });
+                            table.insert(
+                                site.domain.clone(),
+                                Backend::Static { root: root.clone() },
+                            );
                         }
                         Err(e) => {
                             errors.insert(site.domain.clone(), e);
@@ -166,17 +200,43 @@ impl Daemon {
                     }
                 }
                 SiteKind::Proxy { port } => {
-                    table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], *port)) });
+                    table.insert(
+                        site.domain.clone(),
+                        Backend::Proxy {
+                            addr: SocketAddr::from(([127, 0, 0, 1], *port)),
+                        },
+                    );
                 }
-                SiteKind::App { root, runtime_dir, cmd, port, .. } => {
+                SiteKind::App {
+                    root,
+                    runtime_dir,
+                    cmd,
+                    port,
+                    ..
+                } => {
                     let proc = match g.apps.remove(&site.domain) {
                         Some((old, p)) if old == *site => p,
                         _ => {
-                            rustamp_core::logs::info("app", &site.domain, &format!("starting `{cmd}` on port {port}"));
-                            crate::apps::spawn(root.clone(), runtime_dir.clone(), cmd.clone(), *port, cfg.logs_dir().join(format!("{}.log", site.domain)))
+                            rustamp_core::logs::info(
+                                "app",
+                                &site.domain,
+                                &format!("starting `{cmd}` on port {port}"),
+                            );
+                            crate::apps::spawn(
+                                root.clone(),
+                                runtime_dir.clone(),
+                                cmd.clone(),
+                                *port,
+                                cfg.logs_dir().join(format!("{}.log", site.domain)),
+                            )
                         }
                     };
-                    table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], *port)) });
+                    table.insert(
+                        site.domain.clone(),
+                        Backend::Proxy {
+                            addr: SocketAddr::from(([127, 0, 0, 1], *port)),
+                        },
+                    );
                     keep_apps.insert(site.domain.clone(), (site.clone(), proc));
                 }
                 SiteKind::Php { root, php_dir } => {
@@ -185,7 +245,18 @@ impl Daemon {
                         Some((old, w)) if old == *site && w.extra == mail => Some(w),
                         _ => match php::spawn_workers(php_dir, php_worker_count(), &mail).await {
                             Ok(w) => {
-                                rustamp_core::logs::info("php", &site.domain, &format!("started {} PHP workers ({})", php_worker_count(), php_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                                rustamp_core::logs::info(
+                                    "php",
+                                    &site.domain,
+                                    &format!(
+                                        "started {} PHP workers ({})",
+                                        php_worker_count(),
+                                        php_dir
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_default()
+                                    ),
+                                );
                                 Some(w)
                             }
                             Err(e) => {
@@ -195,13 +266,32 @@ impl Daemon {
                         },
                     };
                     if let Some(w) = workers {
-                        match self.web_site(&mut g.web_ports, &cfg, site, root, w.pool.addrs().to_vec(), Some(php_dir), &mail) {
+                        match self.web_site(
+                            &mut g.web_ports,
+                            &cfg,
+                            site,
+                            root,
+                            w.pool.addrs().to_vec(),
+                            Some(php_dir),
+                            &mail,
+                        ) {
                             Ok(Some((kind, ws))) => {
-                                table.insert(site.domain.clone(), Backend::Proxy { addr: SocketAddr::from(([127, 0, 0, 1], ws.port)) });
+                                table.insert(
+                                    site.domain.clone(),
+                                    Backend::Proxy {
+                                        addr: SocketAddr::from(([127, 0, 0, 1], ws.port)),
+                                    },
+                                );
                                 web_sites.entry(kind).or_default().push(ws);
                             }
                             Ok(None) => {
-                                table.insert(site.domain.clone(), Backend::Php { root: root.clone(), pool: w.pool.clone() });
+                                table.insert(
+                                    site.domain.clone(),
+                                    Backend::Php {
+                                        root: root.clone(),
+                                        pool: w.pool.clone(),
+                                    },
+                                );
                             }
                             Err(e) => {
                                 errors.insert(site.domain.clone(), e);
@@ -217,22 +307,40 @@ impl Daemon {
         let mut mounts = Vec::new();
         let found = crate::dbtools::scan(&cfg.root());
         g.tools = found.iter().map(|t| t.name.clone()).collect();
-        if !found.is_empty() {
-            if let Some(php_dir) = crate::phpman::preferred(&crate::phpman::installed(&cfg.bin_dir("php"), cfg.default_php.as_deref())).map(|i| i.dir.clone()) {
-                let key = "\u{0}tools".to_string();
-                let site = Site { domain: key.clone(), kind: SiteKind::Php { root: cfg.root().join("apps"), php_dir: php_dir.clone() }, server: None, stopped: false, mail: None };
-                let _ = crate::phpman::ensure_ini(&php_dir);
-                let workers = match g.php.remove(&key) {
-                    Some((old, w)) if old == site => Some(w),
-                    _ => php::spawn_workers(&php_dir, 2, &[]).await.ok(),
-                };
-                if let Some(w) = workers {
-                    for t in &found {
-                        crate::dbtools::prepare(t, cfg.db_port, &cfg.db_user, &cfg.db_pass);
-                        mounts.push(rustamp_gateway::Mount { prefix: format!("/{}", t.name), root: t.root.clone(), pool: w.pool.clone(), index: t.entry.clone() });
-                    }
-                    keep.insert(key, (site, w));
+        if !found.is_empty()
+            && let Some(php_dir) = crate::phpman::preferred(&crate::phpman::installed(
+                &cfg.bin_dir("php"),
+                cfg.default_php.as_deref(),
+            ))
+            .map(|i| i.dir.clone())
+        {
+            let key = "\u{0}tools".to_string();
+            let site = Site {
+                domain: key.clone(),
+                kind: SiteKind::Php {
+                    root: cfg.root().join("apps"),
+                    php_dir: php_dir.clone(),
+                },
+                server: None,
+                stopped: false,
+                mail: None,
+            };
+            let _ = crate::phpman::ensure_ini(&php_dir);
+            let workers = match g.php.remove(&key) {
+                Some((old, w)) if old == site => Some(w),
+                _ => php::spawn_workers(&php_dir, 2, &[]).await.ok(),
+            };
+            if let Some(w) = workers {
+                for t in &found {
+                    crate::dbtools::prepare(t, cfg.db_port, &cfg.db_user, &cfg.db_pass);
+                    mounts.push(rustamp_gateway::Mount {
+                        prefix: format!("/{}", t.name),
+                        root: t.root.clone(),
+                        pool: w.pool.clone(),
+                        index: t.entry.clone(),
+                    });
                 }
+                keep.insert(key, (site, w));
             }
         }
         // Anything left in g.php belongs to removed/changed sites: dropping it stops the workers.
@@ -246,10 +354,36 @@ impl Daemon {
                 continue;
             }
             let k = crate::stack::kind(kind).unwrap();
-            let Some(item) = crate::stack::installed(&cfg.bin_dir(kind), k, cfg.defaults.get(kind).map(String::as_str)).into_iter().find(|i| i.is_default) else { continue };
-            let base = item.exe.parent().map(|d| if d.file_name().map(|n| n.eq_ignore_ascii_case("bin") || n.eq_ignore_ascii_case("sbin")).unwrap_or(false) { d.parent().unwrap_or(d) } else { d }).unwrap_or(&item.dir).to_path_buf();
+            let Some(item) = crate::stack::installed(
+                &cfg.bin_dir(kind),
+                k,
+                cfg.defaults.get(kind).map(String::as_str),
+            )
+            .into_iter()
+            .find(|i| i.is_default) else {
+                continue;
+            };
+            let base = item
+                .exe
+                .parent()
+                .map(|d| {
+                    if d.file_name()
+                        .map(|n| n.eq_ignore_ascii_case("bin") || n.eq_ignore_ascii_case("sbin"))
+                        .unwrap_or(false)
+                    {
+                        d.parent().unwrap_or(d)
+                    } else {
+                        d
+                    }
+                })
+                .unwrap_or(&item.dir)
+                .to_path_buf();
             let prefix = cfg.root().join("conf").join(kind);
-            let conf = if kind == "nginx" { crate::webserver::nginx_conf(&base, &prefix, &list) } else { crate::webserver::apache_conf(&base, &prefix, &list) };
+            let conf = if kind == "nginx" {
+                crate::webserver::nginx_conf(&base, &prefix, &list)
+            } else {
+                crate::webserver::apache_conf(&base, &prefix, &list)
+            };
             let hash = crate::webserver::conf_hash(&conf, &item.exe);
             if g.web.get(kind).map(|p| p.conf_hash) == Some(hash) {
                 continue;
@@ -257,11 +391,19 @@ impl Daemon {
             g.web.remove(kind); // stops the old one first so the ports are free
             match crate::webserver::spawn(kind, item.exe.clone(), base, prefix, conf) {
                 Ok(p) => {
-                    rustamp_core::logs::info("webserver", "", &format!("{kind} started for {} site(s)", list.len()));
+                    rustamp_core::logs::info(
+                        "webserver",
+                        "",
+                        &format!("{kind} started for {} site(s)", list.len()),
+                    );
                     g.web.insert(kind, p);
                 }
                 Err(e) => {
-                    rustamp_core::logs::error("webserver", "", &format!("cannot start {kind}: {e}"));
+                    rustamp_core::logs::error(
+                        "webserver",
+                        "",
+                        &format!("cannot start {kind}: {e}"),
+                    );
                     for w in &list {
                         errors.insert(w.domain.clone(), format!("cannot start {kind}: {e}"));
                     }
@@ -279,30 +421,69 @@ impl Daemon {
     }
 
     /// If the site asks for Nginx/Apache and that server is installed, give it a private port; Ok(None) = the gateway serves it.
-    fn web_site(&self, ports: &mut HashMap<String, u16>, cfg: &Config, site: &Site, root: &Path, php: Vec<SocketAddr>, php_dir: Option<&Path>, mail: &[String]) -> Result<Option<(&'static str, crate::webserver::WebSite)>, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn web_site(
+        &self,
+        ports: &mut HashMap<String, u16>,
+        cfg: &Config,
+        site: &Site,
+        root: &Path,
+        php: Vec<SocketAddr>,
+        php_dir: Option<&Path>,
+        mail: &[String],
+    ) -> Result<Option<(&'static str, crate::webserver::WebSite)>, String> {
         let kind: &'static str = match site.server.as_deref() {
             Some("nginx") => "nginx",
             Some("apache") => "apache",
             _ => return Ok(None),
         };
         let k = crate::stack::kind(kind).unwrap();
-        if crate::stack::installed(&cfg.bin_dir(kind), k, cfg.defaults.get(kind).map(String::as_str)).is_empty() {
-            return Err(format!("{kind} is not installed: add it on the Server page, or switch this site back to the gateway"));
+        if crate::stack::installed(
+            &cfg.bin_dir(kind),
+            k,
+            cfg.defaults.get(kind).map(String::as_str),
+        )
+        .is_empty()
+        {
+            return Err(format!(
+                "{kind} is not installed: add it on the Server page, or switch this site back to the gateway"
+            ));
         }
-        let port = *ports.entry(site.domain.clone()).or_insert_with(|| php::free_ports(1)[0]);
+        let port = *ports
+            .entry(site.domain.clone())
+            .or_insert_with(|| php::free_ports(1)[0]);
         // Apache runs PHP as plain CGI, so the site's mail settings reach it as an extra php.ini folder instead of -d options.
         let scan_dir = if kind == "apache" && !mail.is_empty() {
-            let dir = cfg.root().join("conf").join("apache").join("mail").join(&site.domain);
+            let dir = cfg
+                .root()
+                .join("conf")
+                .join("apache")
+                .join("mail")
+                .join(&site.domain);
             let text: String = mail.iter().map(|m| format!("{m}\n")).collect();
             let _ = std::fs::create_dir_all(&dir);
-            if std::fs::read_to_string(dir.join("rustamp-mail.ini")).ok().as_deref() != Some(text.as_str()) {
+            if std::fs::read_to_string(dir.join("rustamp-mail.ini"))
+                .ok()
+                .as_deref()
+                != Some(text.as_str())
+            {
                 let _ = std::fs::write(dir.join("rustamp-mail.ini"), text);
             }
             Some(dir)
         } else {
             None
         };
-        Ok(Some((kind, crate::webserver::WebSite { domain: site.domain.clone(), root: root.to_path_buf(), php, php_cgi: php_dir.map(|d| d.join(php::php_cgi_name())), port, scan_dir })))
+        Ok(Some((
+            kind,
+            crate::webserver::WebSite {
+                domain: site.domain.clone(),
+                root: root.to_path_buf(),
+                php,
+                php_cgi: php_dir.map(|d| d.join(php::php_cgi_name())),
+                port,
+                scan_dir,
+            },
+        )))
     }
 
     /// Pushes the saved database account into everything RUSTAMP generated: the tools in apps and the wp-config.php
@@ -314,10 +495,10 @@ impl Daemon {
         }
         let mut n = 0;
         for s in &cfg.sites {
-            if let SiteKind::Php { root, .. } = &s.kind {
-                if crate::wpman::update_wp_config(root, &cfg.db_user, &cfg.db_pass, cfg.db_port) {
-                    n += 1;
-                }
+            if let SiteKind::Php { root, .. } = &s.kind
+                && crate::wpman::update_wp_config(root, &cfg.db_user, &cfg.db_pass, cfg.db_port)
+            {
+                n += 1;
             }
         }
         n
@@ -329,7 +510,10 @@ impl Daemon {
             let g = self.inner.lock().await;
             (g.cfg.root(), g.tools.clone())
         };
-        let now: Vec<String> = crate::dbtools::scan(&root).into_iter().map(|t| t.name).collect();
+        let now: Vec<String> = crate::dbtools::scan(&root)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
         if now != mounted {
             self.reconcile().await;
         }
@@ -355,7 +539,13 @@ fn load_or_create_token(dir: &Path) -> std::io::Result<String> {
     #[cfg(unix)]
     {
         use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p)?.write_all(t.as_bytes())?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&p)?
+            .write_all(t.as_bytes())?;
     }
     #[cfg(not(unix))]
     std::fs::write(&p, &t)?;

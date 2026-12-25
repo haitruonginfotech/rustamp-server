@@ -25,7 +25,10 @@ pub(crate) fn full(status: StatusCode, body: impl Into<Bytes>) -> Response<Body>
 
 pub(crate) fn text(status: StatusCode, msg: &str) -> Response<Body> {
     let mut r = full(status, msg.to_string());
-    r.headers_mut().insert(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8".parse().unwrap());
+    r.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        "text/plain; charset=utf-8".parse().unwrap(),
+    );
     r
 }
 
@@ -39,8 +42,13 @@ i{display:inline-block;width:28px;height:28px;border:3px solid #2a3440;border-to
 <p>The web server, PHP and database are coming up. This page reloads by itself.</p>\
 <p>RUSTAMP đang khởi động các dịch vụ. Trang sẽ tự tải lại.</p></main></body></html>";
     let mut r = full(StatusCode::SERVICE_UNAVAILABLE, HTML);
-    r.headers_mut().insert(hyper::header::CONTENT_TYPE, "text/html; charset=utf-8".parse().unwrap());
-    r.headers_mut().insert(hyper::header::RETRY_AFTER, "2".parse().unwrap());
-    r.headers_mut().insert(hyper::header::CACHE_CONTROL, "no-store".parse().unwrap());
+    r.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        "text/html; charset=utf-8".parse().unwrap(),
+    );
+    r.headers_mut()
+        .insert(hyper::header::RETRY_AFTER, "2".parse().unwrap());
+    r.headers_mut()
+        .insert(hyper::header::CACHE_CONTROL, "no-store".parse().unwrap());
     r
 }

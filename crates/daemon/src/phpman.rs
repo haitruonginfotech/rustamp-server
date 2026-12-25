@@ -16,7 +16,10 @@ use tokio::process::Command;
 use crate::php::php_cgi_name;
 
 const RELEASES_URL: &str = "https://downloads.php.net/~windows/releases/releases.json";
-const DOWNLOAD_BASES: [&str; 2] = ["https://downloads.php.net/~windows/releases/", "https://downloads.php.net/~windows/releases/archives/"];
+const DOWNLOAD_BASES: [&str; 2] = [
+    "https://downloads.php.net/~windows/releases/",
+    "https://downloads.php.net/~windows/releases/archives/",
+];
 
 // ---------------------------------------------------------------- installed builds
 
@@ -37,7 +40,9 @@ pub fn version_of(name: &str) -> String {
     for i in 0..b.len() {
         if b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_digit()) {
             let rest = &name[i..];
-            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+            let end = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(rest.len());
             let v = rest[..end].trim_end_matches('.');
             if v.matches('.').count() >= 1 {
                 return v.to_string();
@@ -53,7 +58,13 @@ pub fn version_key(v: &str) -> Vec<u32> {
 
 /// Valid folder/ids: letters, digits, `.`, `_`, `-` only (no path separators, no `..`).
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 100 && !id.starts_with('.') && !id.contains("..") && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    !id.is_empty()
+        && id.len() <= 100
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Folder holding php-cgi: the build folder itself, `bin\win32` / `bin` below it (LocalWP layout), or one level down.
@@ -64,7 +75,11 @@ fn find_cgi_dir(p: &Path) -> Option<PathBuf> {
             return Some(c);
         }
     }
-    std::fs::read_dir(p).ok()?.flatten().map(|x| x.path()).find(|x| x.is_dir() && has(x))
+    std::fs::read_dir(p)
+        .ok()?
+        .flatten()
+        .map(|x| x.path())
+        .find(|x| x.is_dir() && has(x))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -89,10 +104,26 @@ pub fn move_build(build: &Path, bin_php: &Path) -> Result<(String, Option<String
 
 /// Bring a build into `bin_php`. `keep_original` copies and leaves the source untouched (the app it came from keeps working);
 /// otherwise it is moved (rename; copy + remove when it is on another drive).
-pub fn import_build(build: &Path, bin_php: &Path, keep_original: bool) -> Result<(String, Option<String>), String> {
-    let raw = build.file_name().and_then(|n| n.to_str()).ok_or("bad folder")?;
+pub fn import_build(
+    build: &Path,
+    bin_php: &Path,
+    keep_original: bool,
+) -> Result<(String, Option<String>), String> {
+    let raw = build
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("bad folder")?;
     // LocalWP names builds like `php-8.2.10+1`: keep letters, digits and . _ - only.
-    let name: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
+    let name: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     if !valid_id(&name) {
         return Err(format!("folder name `{raw}` cannot be used"));
     }
@@ -122,17 +153,33 @@ pub fn import_build(build: &Path, bin_php: &Path, keep_original: bool) -> Result
 /// List builds in `bin_php` (newest first). A build is any folder holding php-cgi, directly or one level down.
 pub fn installed(bin_php: &Path, default: Option<&str>) -> Vec<Installed> {
     let mut out = vec![];
-    let Ok(rd) = std::fs::read_dir(bin_php) else { return out };
+    let Ok(rd) = std::fs::read_dir(bin_php) else {
+        return out;
+    };
     for e in rd.flatten() {
         let p = e.path();
-        let Some(id) = p.file_name().and_then(|n| n.to_str()).map(String::from) else { continue };
+        let Some(id) = p.file_name().and_then(|n| n.to_str()).map(String::from) else {
+            continue;
+        };
         if !p.is_dir() || id.starts_with('.') || id.ends_with(".installing") {
             continue;
         }
-        let Some(dir) = find_cgi_dir(&p) else { continue };
-        out.push(Installed { version: version_of(&id), has_ini: dir.join("php.ini").is_file(), is_default: false, dir, id });
+        let Some(dir) = find_cgi_dir(&p) else {
+            continue;
+        };
+        out.push(Installed {
+            version: version_of(&id),
+            has_ini: dir.join("php.ini").is_file(),
+            is_default: false,
+            dir,
+            id,
+        });
     }
-    out.sort_by(|a, b| version_key(&b.version).cmp(&version_key(&a.version)).then(a.id.cmp(&b.id)));
+    out.sort_by(|a, b| {
+        version_key(&b.version)
+            .cmp(&version_key(&a.version))
+            .then(a.id.cmp(&b.id))
+    });
     // Default: the configured one if it still exists, else none is marked (callers fall back to the first).
     if let Some(d) = default {
         for i in out.iter_mut() {
@@ -166,10 +213,25 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
     let obj = v.as_object().ok_or("bad release list")?;
     let mut out = vec![];
     for (branch, rel) in obj {
-        let Some(version) = rel.get("version").and_then(Value::as_str) else { continue };
-        let Some(build) = rel.as_object().and_then(|o| o.iter().find(|(k, _)| k.starts_with("nts-") && k.ends_with("-x64")).map(|(_, b)| b)) else { continue };
-        let Some(zip) = build.get("zip") else { continue };
-        let (Some(file), Some(sha)) = (zip.get("path").and_then(Value::as_str), zip.get("sha256").and_then(Value::as_str)) else { continue };
+        let Some(version) = rel.get("version").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(build) = rel.as_object().and_then(|o| {
+            o.iter()
+                .find(|(k, _)| k.starts_with("nts-") && k.ends_with("-x64"))
+                .map(|(_, b)| b)
+        }) else {
+            continue;
+        };
+        let Some(zip) = build.get("zip") else {
+            continue;
+        };
+        let (Some(file), Some(sha)) = (
+            zip.get("path").and_then(Value::as_str),
+            zip.get("sha256").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
         let id = file.trim_end_matches(".zip").to_string();
         if !valid_id(&id) || !file.ends_with(".zip") {
             continue;
@@ -180,10 +242,14 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
             id,
             file: file.to_string(),
             sha256: sha.to_ascii_lowercase(),
-            size: zip.get("size").and_then(Value::as_str).unwrap_or("").to_string(),
+            size: zip
+                .get("size")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         });
     }
-    out.sort_by(|a, b| version_key(&b.version).cmp(&version_key(&a.version)));
+    out.sort_by_key(|a| std::cmp::Reverse(version_key(&a.version)));
     Ok(out)
 }
 
@@ -202,7 +268,10 @@ pub async fn fetch_releases() -> Result<Vec<Release>, String> {
         .await
         .map_err(|e| format!("cannot run curl ({e}). Windows 10+ ships curl.exe; otherwise drop a PHP build into bin\\php by hand."))?;
     if !out.status.success() {
-        return Err(format!("cannot reach downloads.php.net: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "cannot reach downloads.php.net: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     parse_releases(&String::from_utf8_lossy(&out.stdout))
 }
@@ -223,8 +292,18 @@ pub struct Job {
 pub type Jobs = std::sync::Mutex<HashMap<String, Job>>;
 
 fn approx_bytes(size: &str) -> u64 {
-    let n: f64 = size.trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim().parse().unwrap_or(0.0);
-    let unit = if size.to_ascii_uppercase().ends_with("KB") { 1e3 } else if size.to_ascii_uppercase().ends_with("GB") { 1e9 } else { 1e6 };
+    let n: f64 = size
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .trim()
+        .parse()
+        .unwrap_or(0.0);
+    let unit = if size.to_ascii_uppercase().ends_with("KB") {
+        1e3
+    } else if size.to_ascii_uppercase().ends_with("GB") {
+        1e9
+    } else {
+        1e6
+    };
     (n * unit) as u64
 }
 
@@ -262,8 +341,18 @@ pub(crate) async fn extract(zip: &Path, to: &Path) -> Result<(), String> {
     c.stdin(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
-    let out = c.output().await.map_err(|e| format!("cannot extract zip: {e}"))?;
-    if out.status.success() { Ok(()) } else { Err(format!("extract failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+    let out = c
+        .output()
+        .await
+        .map_err(|e| format!("cannot extract zip: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "extract failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
 }
 
 /// Download, verify (SHA-256 from the official list) and unpack one release into `bin_php/<id>`.
@@ -274,7 +363,17 @@ pub async fn install(jobs: std::sync::Arc<Jobs>, bin_php: PathBuf, rel: Release)
         if matches!(g.get(&rel.id), Some(j) if !matches!(j.state, "done" | "error")) {
             return;
         }
-        g.insert(rel.id.clone(), Job { id: rel.id.clone(), version: rel.version.clone(), state: "downloading", received: 0, total: approx_bytes(&rel.size), error: None });
+        g.insert(
+            rel.id.clone(),
+            Job {
+                id: rel.id.clone(),
+                version: rel.version.clone(),
+                state: "downloading",
+                received: 0,
+                total: approx_bytes(&rel.size),
+                error: None,
+            },
+        );
     }
     let res = install_inner(&jobs, &bin_php, &rel).await;
     match res {
@@ -301,7 +400,13 @@ async fn install_inner(jobs: &Jobs, bin_php: &Path, rel: &Release) -> Result<(),
     let mut ok = false;
     for base in DOWNLOAD_BASES {
         let url = format!("{base}{}", rel.file);
-        let mut child = curl().args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"]).arg(&part).arg(&url).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run curl: {e}"))?;
+        let mut child = curl()
+            .args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"])
+            .arg(&part)
+            .arg(&url)
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run curl: {e}"))?;
         let status = loop {
             tokio::select! {
                 st = child.wait() => break st.map_err(|e| e.to_string())?,
@@ -324,10 +429,15 @@ async fn install_inner(jobs: &Jobs, bin_php: &Path, rel: &Release) -> Result<(),
 
     set(jobs, &rel.id, |j| j.state = "verifying");
     let (p2, want) = (part.clone(), rel.sha256.clone());
-    let got = tokio::task::spawn_blocking(move || sha256_file(&p2)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let got = tokio::task::spawn_blocking(move || sha256_file(&p2))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
     if got != want {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("SHA-256 mismatch (expected {want}, got {got}); file discarded"));
+        return Err(format!(
+            "SHA-256 mismatch (expected {want}, got {got}); file discarded"
+        ));
     }
 
     set(jobs, &rel.id, |j| j.state = "extracting");
@@ -352,7 +462,22 @@ async fn install_inner(jobs: &Jobs, bin_php: &Path, rel: &Release) -> Result<(),
 // ---------------------------------------------------------------- php.ini
 
 /// Extensions enabled on a fresh ini: what WordPress, Laravel and OpenCart need.
-const DEFAULT_EXTS: [&str; 14] = ["curl", "fileinfo", "gd", "intl", "mbstring", "exif", "mysqli", "openssl", "pdo_mysql", "pdo_sqlite", "sqlite3", "zip", "sodium", "opcache"];
+const DEFAULT_EXTS: [&str; 14] = [
+    "curl",
+    "fileinfo",
+    "gd",
+    "intl",
+    "mbstring",
+    "exif",
+    "mysqli",
+    "openssl",
+    "pdo_mysql",
+    "pdo_sqlite",
+    "sqlite3",
+    "zip",
+    "sodium",
+    "opcache",
+];
 
 /// Settings every new php.ini starts with (the user can change them: PHP page, "Defaults").
 pub const BUILT_IN_DEFAULTS: [(&str, &str); 7] = [
@@ -371,8 +496,14 @@ fn defaults_file() -> PathBuf {
 
 /// The defaults applied to a fresh php.ini: the built-in list, overridden by what the user saved.
 pub fn load_defaults() -> std::collections::BTreeMap<String, String> {
-    let mut m: std::collections::BTreeMap<String, String> = BUILT_IN_DEFAULTS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    if let Some(saved) = std::fs::read_to_string(defaults_file()).ok().and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&t).ok()) {
+    let mut m: std::collections::BTreeMap<String, String> = BUILT_IN_DEFAULTS
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    if let Some(saved) = std::fs::read_to_string(defaults_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&t).ok())
+    {
         for (k, v) in saved {
             if QUICK_KEYS.contains(&k.as_str()) && safe_ini_value(&v) {
                 m.insert(k, v);
@@ -396,7 +527,11 @@ pub fn save_defaults(vals: &std::collections::BTreeMap<String, String>) -> Resul
     if let Some(p) = f.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&f, serde_json::to_string_pretty(vals).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    std::fs::write(
+        &f,
+        serde_json::to_string_pretty(vals).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Create `php.ini` from `php.ini-development` if missing, with the saved defaults. Never overwrites an existing file.
@@ -404,13 +539,19 @@ pub fn ensure_ini(dir: &Path) -> std::io::Result<PathBuf> {
     ensure_ini_with(dir, &load_defaults())
 }
 
-pub fn ensure_ini_with(dir: &Path, defaults: &std::collections::BTreeMap<String, String>) -> std::io::Result<PathBuf> {
+pub fn ensure_ini_with(
+    dir: &Path,
+    defaults: &std::collections::BTreeMap<String, String>,
+) -> std::io::Result<PathBuf> {
     let ini = dir.join("php.ini");
     if ini.is_file() {
         ensure_ca(dir);
         return Ok(ini);
     }
-    let src = ["php.ini-development", "php.ini-production"].iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    let src = ["php.ini-development", "php.ini-production"]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| p.is_file());
     let mut text = match src {
         Some(p) => std::fs::read_to_string(p)?,
         None => String::new(),
@@ -435,13 +576,17 @@ const CA_BUNDLE: &[u8] = include_bytes!("../assets/cacert.pem");
 
 /// `<root>` of a PHP folder `<root>/bin/php/<build>`.
 fn root_of(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors().find(|p| p.file_name().is_some_and(|n| n == "bin")).and_then(|p| p.parent().map(Path::to_path_buf))
+    dir.ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "bin"))
+        .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
 /// Write `<root>/conf/cacert.pem` once and point `curl.cainfo` and `openssl.cafile` at it, unless the ini already names
 /// a bundle that exists. Returns true when php.ini changed.
 pub fn ensure_ca(dir: &Path) -> bool {
-    let Some(root) = root_of(dir) else { return false };
+    let Some(root) = root_of(dir) else {
+        return false;
+    };
     let ca = root.join("conf").join("cacert.pem");
     if !ca.is_file() {
         let _ = std::fs::create_dir_all(root.join("conf"));
@@ -450,7 +595,9 @@ pub fn ensure_ca(dir: &Path) -> bool {
         }
     }
     let ini = dir.join("php.ini");
-    let Ok(text) = std::fs::read_to_string(&ini) else { return false };
+    let Ok(text) = std::fs::read_to_string(&ini) else {
+        return false;
+    };
     let want = ca.to_string_lossy().replace('\\', "/");
     let mut t = text.clone();
     for key in ["curl.cainfo", "openssl.cafile"] {
@@ -471,7 +618,11 @@ fn key_of(line: &str) -> Option<(&str, &str, bool)> {
     };
     let (k, v) = body.split_once('=')?;
     let k = k.trim();
-    if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+    if k.is_empty()
+        || !k
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
         return None;
     }
     Some((k, v.trim(), commented))
@@ -479,13 +630,23 @@ fn key_of(line: &str) -> Option<(&str, &str, bool)> {
 
 /// Value of an active (uncommented) key, unquoted.
 pub fn get_ini_value(text: &str, key: &str) -> Option<String> {
-    text.lines().filter_map(key_of).find(|(k, _, c)| !c && k.eq_ignore_ascii_case(key)).map(|(_, v, _)| v.trim_matches('"').to_string())
+    text.lines()
+        .filter_map(key_of)
+        .find(|(k, _, c)| !c && k.eq_ignore_ascii_case(key))
+        .map(|(_, v, _)| v.trim_matches('"').to_string())
 }
 
 /// Set `key = value`: edits the first active line, else uncomments the first commented template line, else appends.
 pub fn set_ini_key(text: &str, key: &str, value: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let pick = lines.iter().position(|l| matches!(key_of(l), Some((k, _, false)) if k.eq_ignore_ascii_case(key))).or_else(|| lines.iter().position(|l| matches!(key_of(l), Some((k, _, true)) if k.eq_ignore_ascii_case(key))));
+    let pick = lines
+        .iter()
+        .position(|l| matches!(key_of(l), Some((k, _, false)) if k.eq_ignore_ascii_case(key)))
+        .or_else(|| {
+            lines.iter().position(
+                |l| matches!(key_of(l), Some((k, _, true)) if k.eq_ignore_ascii_case(key)),
+            )
+        });
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
     match pick {
@@ -498,19 +659,28 @@ pub fn set_ini_key(text: &str, key: &str, value: &str) -> String {
 }
 
 fn ext_key(name: &str) -> &'static str {
-    if name == "opcache" { "zend_extension" } else { "extension" }
+    if name == "opcache" {
+        "zend_extension"
+    } else {
+        "extension"
+    }
 }
 
 fn ext_matches(value: &str, name: &str) -> bool {
     let v = value.trim_matches('"').trim_matches('\'');
     let v = v.rsplit(['/', '\\']).next().unwrap_or(v);
-    let v = v.strip_suffix(".dll").or_else(|| v.strip_suffix(".so")).unwrap_or(v);
+    let v = v
+        .strip_suffix(".dll")
+        .or_else(|| v.strip_suffix(".so"))
+        .unwrap_or(v);
     let v = v.strip_prefix("php_").unwrap_or(v);
     v.eq_ignore_ascii_case(name)
 }
 
 pub fn extension_enabled(text: &str, name: &str) -> bool {
-    text.lines().filter_map(key_of).any(|(k, v, c)| !c && (k == "extension" || k == "zend_extension") && ext_matches(v, name))
+    text.lines()
+        .filter_map(key_of)
+        .any(|(k, v, c)| !c && (k == "extension" || k == "zend_extension") && ext_matches(v, name))
 }
 
 pub fn set_extension(text: &str, name: &str, enabled: bool) -> String {
@@ -519,14 +689,24 @@ pub fn set_extension(text: &str, name: &str, enabled: bool) -> String {
     let mut done = false;
     for l in text.lines() {
         match key_of(l) {
-            Some((k, v, commented)) if (k == "extension" || k == "zend_extension") && ext_matches(v, name) => {
+            Some((k, v, commented))
+                if (k == "extension" || k == "zend_extension") && ext_matches(v, name) =>
+            {
                 if done {
                     // keep at most one active line for this extension
-                    out.push(if commented || !enabled { l.to_string() } else { format!(";{l}") });
+                    out.push(if commented || !enabled {
+                        l.to_string()
+                    } else {
+                        format!(";{l}")
+                    });
                     continue;
                 }
                 done = true;
-                out.push(if enabled { format!("{k}={v}") } else { format!(";{k}={v}") });
+                out.push(if enabled {
+                    format!("{k}={v}")
+                } else {
+                    format!(";{k}={v}")
+                });
             }
             _ => out.push(l.to_string()),
         }
@@ -558,7 +738,14 @@ pub fn list_extensions(dir: &Path, ini_text: &str) -> Vec<Ext> {
     }
     for (k, v, _) in ini_text.lines().filter_map(key_of) {
         if k == "extension" || k == "zend_extension" {
-            let n = v.trim_matches('"').rsplit(['/', '\\']).next().unwrap_or(v).trim_end_matches(".dll").trim_start_matches("php_").to_string();
+            let n = v
+                .trim_matches('"')
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(v)
+                .trim_end_matches(".dll")
+                .trim_start_matches("php_")
+                .to_string();
             if !n.is_empty() {
                 names.push(n);
             }
@@ -566,15 +753,37 @@ pub fn list_extensions(dir: &Path, ini_text: &str) -> Vec<Ext> {
     }
     names.sort();
     names.dedup();
-    names.into_iter().map(|n| Ext { enabled: extension_enabled(ini_text, &n), name: n }).collect()
+    names
+        .into_iter()
+        .map(|n| Ext {
+            enabled: extension_enabled(ini_text, &n),
+            name: n,
+        })
+        .collect()
 }
 
 /// Keys exposed by the "Quick settings" tab.
-pub const QUICK_KEYS: [&str; 7] = ["memory_limit", "upload_max_filesize", "post_max_size", "max_execution_time", "display_errors", "error_reporting", "date.timezone"];
+pub const QUICK_KEYS: [&str; 7] = [
+    "memory_limit",
+    "upload_max_filesize",
+    "post_max_size",
+    "max_execution_time",
+    "display_errors",
+    "error_reporting",
+    "date.timezone",
+];
 
 /// Values allowed for quick settings: short, no quotes/newlines/semicolons that could break the ini.
 pub fn safe_ini_value(v: &str) -> bool {
-    !v.is_empty() && v.len() <= 80 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-' | b'+' | b' ' | b'&' | b'~' | b'|' | b'^' | b'!'))
+    !v.is_empty()
+        && v.len() <= 80
+        && v.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'.' | b'/' | b'-' | b'+' | b' ' | b'&' | b'~' | b'|' | b'^' | b'!'
+                )
+        })
 }
 
 #[cfg(test)]
@@ -594,7 +803,13 @@ mod tests {
     #[test]
     fn id_rules() {
         assert!(valid_id("php-8.4.28-nts-Win32-vs17-x64"));
-        assert!(!valid_id("../x") && !valid_id("a/b") && !valid_id("a\\b") && !valid_id("") && !valid_id(".hidden"));
+        assert!(
+            !valid_id("../x")
+                && !valid_id("a/b")
+                && !valid_id("a\\b")
+                && !valid_id("")
+                && !valid_id(".hidden")
+        );
     }
 
     #[test]
@@ -606,8 +821,14 @@ mod tests {
         let t = set_ini_key(&t, "extension_dir", "\"ext\"");
         assert_eq!(get_ini_value(&t, "extension_dir").as_deref(), Some("ext"));
         let t = set_ini_key(&t, "max_execution_time", "120");
-        assert_eq!(get_ini_value(&t, "max_execution_time").as_deref(), Some("120"));
-        assert_eq!(t.matches("display_errors").count(), INI.matches("display_errors").count());
+        assert_eq!(
+            get_ini_value(&t, "max_execution_time").as_deref(),
+            Some("120")
+        );
+        assert_eq!(
+            t.matches("display_errors").count(),
+            INI.matches("display_errors").count()
+        );
     }
 
     #[test]
@@ -655,7 +876,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         for (d, nested) in [("php-8.2.1", false), ("php-8.4.2", true), ("junk", false)] {
             let base = root.join(d);
-            let real = if nested { base.join("inner") } else { base.clone() };
+            let real = if nested {
+                base.join("inner")
+            } else {
+                base.clone()
+            };
             std::fs::create_dir_all(&real).unwrap();
             if d != "junk" {
                 std::fs::write(real.join(php_cgi_name()), "").unwrap();
@@ -701,7 +926,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("php.ini-development"), INI).unwrap();
-        let mut m: std::collections::BTreeMap<String, String> = BUILT_IN_DEFAULTS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let mut m: std::collections::BTreeMap<String, String> = BUILT_IN_DEFAULTS
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         let t = std::fs::read_to_string(ensure_ini_with(&d, &m).unwrap()).unwrap();
         assert_eq!(get_ini_value(&t, "memory_limit").as_deref(), Some("1024M"));
         assert_eq!(get_ini_value(&t, "date.timezone").as_deref(), Some("UTC"));
@@ -709,8 +937,16 @@ mod tests {
         m.insert("memory_limit".into(), "2G".into());
         let t = std::fs::read_to_string(ensure_ini_with(&d, &m).unwrap()).unwrap();
         assert_eq!(get_ini_value(&t, "memory_limit").as_deref(), Some("2G"));
-        assert!(save_defaults(&std::iter::once(("evil".to_string(), "1".to_string())).collect()).is_err());
-        assert!(save_defaults(&std::iter::once(("memory_limit".to_string(), "1;x".to_string())).collect()).is_err());
+        assert!(
+            save_defaults(&std::iter::once(("evil".to_string(), "1".to_string())).collect())
+                .is_err()
+        );
+        assert!(
+            save_defaults(
+                &std::iter::once(("memory_limit".to_string(), "1;x".to_string())).collect()
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -735,19 +971,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let php = root.join("bin").join("php").join("php-8.2.0");
         std::fs::create_dir_all(&php).unwrap();
-        std::fs::write(php.join("php.ini"), ";curl.cainfo =\n;openssl.cafile=\nmemory_limit = 128M\n").unwrap();
+        std::fs::write(
+            php.join("php.ini"),
+            ";curl.cainfo =\n;openssl.cafile=\nmemory_limit = 128M\n",
+        )
+        .unwrap();
         assert!(ensure_ca(&php));
         let t = std::fs::read_to_string(php.join("php.ini")).unwrap();
         let ca = get_ini_value(&t, "curl.cainfo").unwrap();
         assert!(ca.ends_with("conf/cacert.pem") && Path::new(&ca).is_file());
-        assert_eq!(get_ini_value(&t, "openssl.cafile").as_deref(), Some(ca.as_str()));
+        assert_eq!(
+            get_ini_value(&t, "openssl.cafile").as_deref(),
+            Some(ca.as_str())
+        );
         assert!(!ensure_ca(&php), "second run changes nothing");
         // a bundle the user already points at (and that exists) is left alone
         let mine = root.join("mine.pem");
         std::fs::write(&mine, "x").unwrap();
-        std::fs::write(php.join("php.ini"), format!("curl.cainfo=\"{}\"\n", mine.display())).unwrap();
+        std::fs::write(
+            php.join("php.ini"),
+            format!("curl.cainfo=\"{}\"\n", mine.display()),
+        )
+        .unwrap();
         ensure_ca(&php);
-        assert_eq!(get_ini_value(&std::fs::read_to_string(php.join("php.ini")).unwrap(), "curl.cainfo").unwrap(), mine.display().to_string());
+        assert_eq!(
+            get_ini_value(
+                &std::fs::read_to_string(php.join("php.ini")).unwrap(),
+                "curl.cainfo"
+            )
+            .unwrap(),
+            mine.display().to_string()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

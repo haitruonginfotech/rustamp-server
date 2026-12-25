@@ -37,12 +37,22 @@ pub(crate) fn local_parts() -> (u32, u32, u32, u32, u32, u32) {
     let mut t = SystemTime::default();
     // SAFETY: GetLocalTime only fills the struct we pass.
     unsafe { GetLocalTime(&mut t) };
-    (t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32)
+    (
+        t.year as u32,
+        t.month as u32,
+        t.day as u32,
+        t.hour as u32,
+        t.minute as u32,
+        t.second as u32,
+    )
 }
 
 #[cfg(not(windows))]
 pub(crate) fn local_parts() -> (u32, u32, u32, u32, u32, u32) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     civil(secs)
 }
 
@@ -58,12 +68,24 @@ pub fn civil(secs: u64) -> (u32, u32, u32, u32, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = (yoe + era * 400 + if m <= 2 { 1 } else { 0 }) as u32;
-    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
+    (
+        y,
+        m,
+        d,
+        (rem / 3600) as u32,
+        (rem % 3600 / 60) as u32,
+        (rem % 60) as u32,
+    )
 }
 
 /// A file name that is safe to take from the UI: a plain `.sql` name, no folders.
 pub fn valid_file(name: &str) -> bool {
-    !name.is_empty() && name.len() < 160 && name.ends_with(".sql") && !name.contains(['/', '\\', ':']) && !name.starts_with('.') && !name.contains("..")
+    !name.is_empty()
+        && name.len() < 160
+        && name.ends_with(".sql")
+        && !name.contains(['/', '\\', ':'])
+        && !name.starts_with('.')
+        && !name.contains("..")
 }
 
 /// Creates the folder and a `.gitignore` so dumps (customer data) are not committed by accident.
@@ -72,7 +94,10 @@ pub fn ensure_dir(project: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let ignore = project.join(SUBDIR[0]).join(".gitignore");
     if !ignore.exists() {
-        let _ = std::fs::write(&ignore, "# Database dumps hold real data: keep them out of git.\n*\n!.gitignore\n");
+        let _ = std::fs::write(
+            &ignore,
+            "# Database dumps hold real data: keep them out of git.\n*\n!.gitignore\n",
+        );
     }
     Ok(dir)
 }
@@ -88,11 +113,16 @@ pub fn list(project: &Path) -> Vec<Value> {
             if !valid_file(&name) {
                 return None;
             }
-            let ms = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+            let ms = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
             Some((ms, json!({ "name": name, "size": m.len(), "mtime": ms })))
         })
         .collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|a| std::cmp::Reverse(a.0));
     v.into_iter().map(|x| x.1).collect()
 }
 
@@ -101,7 +131,11 @@ pub fn file_path(project: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("invalid backup file name".into());
     }
     let p = dir_of(project).join(name);
-    if p.is_file() { Ok(p) } else { Err(format!("{name} does not exist")) }
+    if p.is_file() {
+        Ok(p)
+    } else {
+        Err(format!("{name} does not exist"))
+    }
 }
 
 pub fn remove(project: &Path, name: &str) -> Result<(), String> {
@@ -117,16 +151,51 @@ fn fail(code: hyper::StatusCode, m: impl ToString) -> (hyper::StatusCode, String
 }
 
 /// Programs and the sign-in of the running database server, copied out so the lock is not held during a long dump.
-async fn tools(d: &std::sync::Arc<crate::Daemon>) -> Result<(PathBuf, PathBuf, crate::dbman::Link), (hyper::StatusCode, String)> {
+async fn tools(
+    d: &std::sync::Arc<crate::Daemon>,
+) -> Result<(PathBuf, PathBuf, crate::dbman::Link), (hyper::StatusCode, String)> {
     let g = d.db.lock().await;
-    let r = g.as_ref().ok_or_else(|| fail(hyper::StatusCode::CONFLICT, "the database server is not running: start it on the Databases page"))?;
-    let client = r.client.clone().ok_or_else(|| fail(hyper::StatusCode::CONFLICT, "no mysql/mariadb client program found"))?;
-    let dump = crate::dbman::dump_exe(&client).ok_or_else(|| fail(hyper::StatusCode::CONFLICT, "no mysqldump/mariadb-dump program found next to the client"))?;
-    Ok((dump, client, crate::dbman::Link { host: "127.0.0.1".into(), port: r.port, user: r.user.clone(), pass: r.pass.clone(), tls: None }))
+    let r = g.as_ref().ok_or_else(|| {
+        fail(
+            hyper::StatusCode::CONFLICT,
+            "the database server is not running: start it on the Databases page",
+        )
+    })?;
+    let client = r.client.clone().ok_or_else(|| {
+        fail(
+            hyper::StatusCode::CONFLICT,
+            "no mysql/mariadb client program found",
+        )
+    })?;
+    let dump = crate::dbman::dump_exe(&client).ok_or_else(|| {
+        fail(
+            hyper::StatusCode::CONFLICT,
+            "no mysqldump/mariadb-dump program found next to the client",
+        )
+    })?;
+    Ok((
+        dump,
+        client,
+        crate::dbman::Link {
+            host: "127.0.0.1".into(),
+            port: r.port,
+            user: r.user.clone(),
+            pass: r.pass.clone(),
+            tls: None,
+        },
+    ))
 }
 
 fn file_stem(db: &str) -> String {
-    db.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+    db.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 pub async fn info(d: &std::sync::Arc<crate::Daemon>, project: &Path, db: Option<&str>) -> Value {
@@ -141,8 +210,14 @@ fn settings_file(project: &Path) -> PathBuf {
 }
 
 pub fn settings(project: &Path) -> (String, bool) {
-    let v: Value = std::fs::read_to_string(settings_file(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    (v["mirror"].as_str().unwrap_or("").to_string(), v["enabled"].as_bool().unwrap_or(false))
+    let v: Value = std::fs::read_to_string(settings_file(project))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    (
+        v["mirror"].as_str().unwrap_or("").to_string(),
+        v["enabled"].as_bool().unwrap_or(false),
+    )
 }
 
 /// Saves the mirror folder. The folder has to exist already (so a typo is not silently created) and must not be the backup folder itself.
@@ -151,20 +226,37 @@ pub fn save_settings(project: &Path, mirror: &str, enabled: bool) -> Reply {
     if !mirror.is_empty() {
         let m = Path::new(mirror);
         if !m.is_absolute() {
-            return Err(fail(hyper::StatusCode::BAD_REQUEST, "the folder must be an absolute path, for example G:\\My Drive\\rustamp-backup"));
+            return Err(fail(
+                hyper::StatusCode::BAD_REQUEST,
+                "the folder must be an absolute path, for example G:\\My Drive\\rustamp-backup",
+            ));
         }
         if !m.is_dir() {
-            return Err(fail(hyper::StatusCode::BAD_REQUEST, format!("{mirror} is not an existing folder")));
+            return Err(fail(
+                hyper::StatusCode::BAD_REQUEST,
+                format!("{mirror} is not an existing folder"),
+            ));
         }
         let own = dir_of(project);
-        let (a, b) = (m.canonicalize().unwrap_or(m.to_path_buf()), own.canonicalize().unwrap_or(own));
+        let (a, b) = (
+            m.canonicalize().unwrap_or(m.to_path_buf()),
+            own.canonicalize().unwrap_or(own),
+        );
         if a.starts_with(&b) {
-            return Err(fail(hyper::StatusCode::BAD_REQUEST, "pick a folder other than the backup folder itself"));
+            return Err(fail(
+                hyper::StatusCode::BAD_REQUEST,
+                "pick a folder other than the backup folder itself",
+            ));
         }
     }
     let enabled = enabled && !mirror.is_empty();
     ensure_dir(project).map_err(|e| fail(hyper::StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    std::fs::write(settings_file(project), serde_json::to_string_pretty(&json!({ "mirror": mirror, "enabled": enabled })).unwrap_or_default()).map_err(|e| fail(hyper::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    std::fs::write(
+        settings_file(project),
+        serde_json::to_string_pretty(&json!({ "mirror": mirror, "enabled": enabled }))
+            .unwrap_or_default(),
+    )
+    .map_err(|e| fail(hyper::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(json!({ "mirror": mirror, "mirror_enabled": enabled }))
 }
 
@@ -187,11 +279,19 @@ fn mirror_copy(project: &Path, domain: &str, name: &str) -> Result<PathBuf, Stri
 fn mirror_result(project: &Path, domain: &str, name: &str) -> Value {
     match mirror_copy(project, domain, name) {
         Ok(p) => {
-            rustamp_core::logs::info("database", domain, &format!("backup {name} copied to {}", p.display()));
+            rustamp_core::logs::info(
+                "database",
+                domain,
+                &format!("backup {name} copied to {}", p.display()),
+            );
             json!({ "ok": true, "path": p })
         }
         Err(e) => {
-            rustamp_core::logs::error("database", domain, &format!("mirror copy of {name} failed: {e}"));
+            rustamp_core::logs::error(
+                "database",
+                domain,
+                &format!("mirror copy of {name} failed: {e}"),
+            );
             json!({ "ok": false, "error": e })
         }
     }
@@ -201,7 +301,10 @@ fn mirror_result(project: &Path, domain: &str, name: &str) -> Value {
 pub fn sync(domain: &str, project: &Path) -> Reply {
     let (mirror, _) = settings(project);
     if mirror.is_empty() {
-        return Err(fail(hyper::StatusCode::BAD_REQUEST, "set a mirror folder first"));
+        return Err(fail(
+            hyper::StatusCode::BAD_REQUEST,
+            "set a mirror folder first",
+        ));
     }
     let to = Path::new(&mirror).join(file_stem(domain));
     let (mut copied, mut failed) = (0u32, Vec::<String>::new());
@@ -216,13 +319,27 @@ pub fn sync(domain: &str, project: &Path) -> Reply {
         }
     }
     if let Some(e) = failed.first() {
-        return Err(fail(hyper::StatusCode::BAD_GATEWAY, format!("{} file(s) not copied: {e}", failed.len())));
+        return Err(fail(
+            hyper::StatusCode::BAD_GATEWAY,
+            format!("{} file(s) not copied: {e}", failed.len()),
+        ));
     }
     Ok(json!({ "copied": copied }))
 }
 
-pub async fn create(d: &std::sync::Arc<crate::Daemon>, domain: &str, project: &Path, db: Option<&str>, suffix: &str) -> Reply {
-    let db = db.ok_or_else(|| fail(hyper::StatusCode::BAD_REQUEST, "this site has no database to back up"))?;
+pub async fn create(
+    d: &std::sync::Arc<crate::Daemon>,
+    domain: &str,
+    project: &Path,
+    db: Option<&str>,
+    suffix: &str,
+) -> Reply {
+    let db = db.ok_or_else(|| {
+        fail(
+            hyper::StatusCode::BAD_REQUEST,
+            "this site has no database to back up",
+        )
+    })?;
     crate::dbman::valid_db_name(db).map_err(|e| fail(hyper::StatusCode::BAD_REQUEST, e))?;
     let (dump, _, link) = tools(d).await?;
     let dir = ensure_dir(project).map_err(|e| fail(hyper::StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -230,31 +347,63 @@ pub async fn create(d: &std::sync::Arc<crate::Daemon>, domain: &str, project: &P
     let file = dir.join(&name);
     match crate::dbman::run_dump(&dump, &link, db, &file).await {
         Ok(bytes) => {
-            rustamp_core::logs::info("database", domain, &format!("backup of {db} saved: {name} ({bytes} bytes)"));
+            rustamp_core::logs::info(
+                "database",
+                domain,
+                &format!("backup of {db} saved: {name} ({bytes} bytes)"),
+            );
             let (_, on) = settings(project);
-            let mirror = if on && suffix.is_empty() { mirror_result(project, domain, &name) } else { Value::Null };
+            let mirror = if on && suffix.is_empty() {
+                mirror_result(project, domain, &name)
+            } else {
+                Value::Null
+            };
             Ok(json!({ "name": name, "size": bytes, "path": file, "mirror": mirror }))
         }
         Err(e) => {
             rustamp_core::logs::error("database", domain, &format!("backup of {db} failed: {e}"));
-            Err(fail(hyper::StatusCode::BAD_GATEWAY, format!("backup of {db} failed: {e}")))
+            Err(fail(
+                hyper::StatusCode::BAD_GATEWAY,
+                format!("backup of {db} failed: {e}"),
+            ))
         }
     }
 }
 
 /// Loads a backup into the site's database. The current state is dumped first (`-before-restore`), and the restore stops if that fails.
-pub async fn restore(d: &std::sync::Arc<crate::Daemon>, domain: &str, project: &Path, db: Option<&str>, name: &str) -> Reply {
+pub async fn restore(
+    d: &std::sync::Arc<crate::Daemon>,
+    domain: &str,
+    project: &Path,
+    db: Option<&str>,
+    name: &str,
+) -> Reply {
     let db = db.ok_or_else(|| fail(hyper::StatusCode::BAD_REQUEST, "this site has no database"))?;
     let file = file_path(project, name).map_err(|e| fail(hyper::StatusCode::NOT_FOUND, e))?;
     if !crate::dbman::dump_is_complete(&file) {
-        return Err(fail(hyper::StatusCode::UNPROCESSABLE_ENTITY, format!("{name} looks incomplete (no closing line of the dump); it was not loaded")));
+        return Err(fail(
+            hyper::StatusCode::UNPROCESSABLE_ENTITY,
+            format!("{name} looks incomplete (no closing line of the dump); it was not loaded"),
+        ));
     }
     let (_, client, link) = tools(d).await?;
     let safety = create(d, domain, project, Some(db), "-before-restore").await?;
-    crate::dbman::run_import(&client, &link, db, &file).await.map_err(|e| {
-        rustamp_core::logs::error("database", domain, &format!("restore of {name} into {db} failed: {e}"));
-        fail(hyper::StatusCode::BAD_GATEWAY, format!("restore failed: {e}. The state before it is saved as {}", safety["name"].as_str().unwrap_or("?")))
-    })?;
+    crate::dbman::run_import(&client, &link, db, &file)
+        .await
+        .map_err(|e| {
+            rustamp_core::logs::error(
+                "database",
+                domain,
+                &format!("restore of {name} into {db} failed: {e}"),
+            );
+            fail(
+                hyper::StatusCode::BAD_GATEWAY,
+                format!(
+                    "restore failed: {e}. The state before it is saved as {}",
+                    safety["name"].as_str().unwrap_or("?")
+                ),
+            )
+        })?;
     rustamp_core::logs::info("database", domain, &format!("restored {name} into {db}"));
     Ok(json!({ "restored": name, "database": db, "safety": safety["name"] }))
 }
@@ -272,7 +421,16 @@ mod tests {
     #[test]
     fn names_stamps_and_listing() {
         assert!(valid_file("shop-20261210153000.sql"));
-        for bad in ["", "a.txt", "../x.sql", "a/b.sql", "a\\b.sql", "C:x.sql", ".hidden.sql", "a..b.sql"] {
+        for bad in [
+            "",
+            "a.txt",
+            "../x.sql",
+            "a/b.sql",
+            "a\\b.sql",
+            "C:x.sql",
+            ".hidden.sql",
+            "a..b.sql",
+        ] {
             assert!(!valid_file(bad), "{bad}");
         }
         assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
@@ -292,12 +450,21 @@ mod tests {
         assert!(save_settings(&dir, "relative/x", true).is_err());
         assert!(save_settings(&dir, m.join("nope").to_str().unwrap(), true).is_err());
         assert!(save_settings(&dir, d.to_str().unwrap(), true).is_err());
-        assert_eq!(save_settings(&dir, m.to_str().unwrap(), true).unwrap()["mirror_enabled"], true);
+        assert_eq!(
+            save_settings(&dir, m.to_str().unwrap(), true).unwrap()["mirror_enabled"],
+            true
+        );
         assert_eq!(settings(&dir), (m.to_string_lossy().to_string(), true));
         assert_eq!(sync("a.test", &dir).unwrap()["copied"], 1);
         assert_eq!(sync("a.test", &dir).unwrap()["copied"], 0);
-        assert!(m.join("a_test").join("a-20260101000000.sql").is_file() && !m.join("a_test").join("a-20260101000000.sql.part").exists());
-        assert_eq!(save_settings(&dir, "", true).unwrap()["mirror_enabled"], false);
+        assert!(
+            m.join("a_test").join("a-20260101000000.sql").is_file()
+                && !m.join("a_test").join("a-20260101000000.sql.part").exists()
+        );
+        assert_eq!(
+            save_settings(&dir, "", true).unwrap()["mirror_enabled"],
+            false
+        );
         let _ = std::fs::remove_dir_all(&m);
         remove(&dir, "a-20260101000000.sql").unwrap();
         assert!(list(&dir).is_empty());

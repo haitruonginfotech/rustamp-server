@@ -22,12 +22,22 @@ mod tests {
 
     #[test]
     fn has_all_three_parts() {
-        assert_eq!(diag("Cannot listen on port 443", "another program holds it", "stop it or change the port"), "Cannot listen on port 443. Cause: another program holds it. Fix: stop it or change the port.");
+        assert_eq!(
+            diag(
+                "Cannot listen on port 443",
+                "another program holds it",
+                "stop it or change the port"
+            ),
+            "Cannot listen on port 443. Cause: another program holds it. Fix: stop it or change the port."
+        );
     }
 
     #[test]
     fn tidies_dots_and_skips_empty_parts() {
-        assert_eq!(diag("It failed.", "", "Try again."), "It failed. Fix: Try again.");
+        assert_eq!(
+            diag("It failed.", "", "Try again."),
+            "It failed. Fix: Try again."
+        );
         assert_eq!(diag("Nothing", "", ""), "Nothing.");
     }
 }

@@ -15,6 +15,7 @@ use crate::{
     state::Daemon,
 };
 use hyper::StatusCode;
+use rustamp_core::Config;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -23,7 +24,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use rustamp_core::Config;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -35,7 +35,8 @@ type Reply = Result<Value, (StatusCode, String)>;
 /// Used when GitHub cannot be asked for the newest release (offline, rate limit): a known version with its SHA-256.
 pub const FALLBACK_VERSION: &str = "1.34.1";
 const FALLBACK_SHA256: &str = "6a562cb4d37d5806fa024e0614de7513e0b132934d47bd9b249bed1ff31eced3";
-const FALLBACK_URL: &str = "https://github.com/axllent/mailpit/releases/download/v1.34.1/mailpit-windows-amd64.zip";
+const FALLBACK_URL: &str =
+    "https://github.com/axllent/mailpit/releases/download/v1.34.1/mailpit-windows-amd64.zip";
 const FALLBACK_SIZE: u64 = 11_348_991;
 const LATEST_API: &str = "https://api.github.com/repos/axllent/mailpit/releases/latest";
 const DOWNLOAD_PREFIX: &str = "https://github.com/axllent/mailpit/releases/download/";
@@ -72,7 +73,16 @@ pub struct Relay {
 
 impl Default for Relay {
     fn default() -> Self {
-        Self { mode: "off".into(), host: String::new(), port: 587, security: "starttls".into(), auth: "plain".into(), user: String::new(), pass: String::new(), only: String::new() }
+        Self {
+            mode: "off".into(),
+            host: String::new(),
+            port: 587,
+            security: "starttls".into(),
+            auth: "plain".into(),
+            user: String::new(),
+            pass: String::new(),
+            only: String::new(),
+        }
     }
 }
 
@@ -97,7 +107,12 @@ fn d_ui() -> u16 {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { enabled: false, smtp_port: SMTP_PORT, ui_port: UI_PORT, relay: Relay::default() }
+        Self {
+            enabled: false,
+            smtp_port: SMTP_PORT,
+            ui_port: UI_PORT,
+            relay: Relay::default(),
+        }
     }
 }
 
@@ -106,12 +121,19 @@ fn file(dir: &Path) -> PathBuf {
 }
 
 pub fn load(dir: &Path) -> Settings {
-    std::fs::read_to_string(file(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(file(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 fn save(dir: &Path, s: &Settings) -> Result<(), String> {
     let tmp = dir.join("mail.json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_string_pretty(s).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, file(dir)).map_err(|e| e.to_string())
 }
 
@@ -126,8 +148,17 @@ fn clean(v: &str, max: usize, what: &str) -> Result<String, String> {
 /// `me@x.com, shop.test` → a Go regular expression that matches exactly those addresses / every address at those domains.
 pub fn only_regex(list: &str) -> Result<String, String> {
     let mut parts = Vec::new();
-    for e in list.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).map(str::trim).filter(|e| !e.is_empty()) {
-        if e.len() > 254 || !e.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+' | b'%' | b'@' | b'*')) {
+    for e in list
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        if e.len() > 254
+            || !e.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b'-' | b'_' | b'+' | b'%' | b'@' | b'*')
+            })
+        {
             return Err(format!("\"{e}\" is not an address or a domain"));
         }
         let esc = |s: &str| s.replace('.', "\\.").replace('+', "\\+").replace('*', ".*");
@@ -135,7 +166,11 @@ pub fn only_regex(list: &str) -> Result<String, String> {
             if dom.is_empty() || dom.contains('@') {
                 return Err(format!("\"{e}\" is not an address or a domain"));
             }
-            if local.is_empty() { format!(".*@{}", esc(dom)) } else { format!("{}@{}", esc(local), esc(dom)) }
+            if local.is_empty() {
+                format!(".*@{}", esc(dom))
+            } else {
+                format!("{}@{}", esc(local), esc(dom))
+            }
         } else {
             format!(".*@{}", esc(e))
         });
@@ -159,7 +194,12 @@ fn check_relay(r: &Relay) -> Result<(), String> {
     if r.port == 0 {
         return Err("bad SMTP port".into());
     }
-    if !r.host.is_empty() && !r.host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')) {
+    if !r.host.is_empty()
+        && !r
+            .host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
         return Err("bad SMTP host".into());
     }
     if r.mode != "off" && r.host.is_empty() {
@@ -179,7 +219,10 @@ fn relay_env(r: &Relay) -> Result<Vec<(String, String)>, String> {
     if r.host.is_empty() {
         return Ok(vec![]);
     }
-    let mut e = vec![("MP_SMTP_RELAY_HOST".to_string(), r.host.clone()), ("MP_SMTP_RELAY_PORT".to_string(), r.port.to_string())];
+    let mut e = vec![
+        ("MP_SMTP_RELAY_HOST".to_string(), r.host.clone()),
+        ("MP_SMTP_RELAY_PORT".to_string(), r.port.to_string()),
+    ];
     match r.security.as_str() {
         "starttls" => e.push(("MP_SMTP_RELAY_STARTTLS".into(), "true".into())),
         "tls" => e.push(("MP_SMTP_RELAY_TLS".into(), "true".into())),
@@ -209,7 +252,11 @@ pub fn door_port(s: &Settings, mode: &str) -> u16 {
 }
 
 fn only_list(list: &str) -> Vec<String> {
-    list.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).map(str::trim).filter(|e| !e.is_empty()).map(str::to_ascii_lowercase).collect()
+    list.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 /// `*` matches any run of characters.
@@ -217,7 +264,9 @@ fn glob(p: &str, s: &str) -> bool {
     match p.split_once('*') {
         None => p == s,
         Some((head, rest)) => {
-            let Some(tail) = s.strip_prefix(head) else { return false };
+            let Some(tail) = s.strip_prefix(head) else {
+                return false;
+            };
             if rest.is_empty() {
                 return true;
             }
@@ -229,7 +278,9 @@ fn glob(p: &str, s: &str) -> bool {
 /// May mail to `addr` leave the computer in `matching` mode? Same rules as the list on the Mail page: an address, or a whole domain.
 pub fn may_leave(list: &str, addr: &str) -> bool {
     let a = addr.trim().to_ascii_lowercase();
-    let Some((_, dom)) = a.rsplit_once('@') else { return false };
+    let Some((_, dom)) = a.rsplit_once('@') else {
+        return false;
+    };
     only_list(list).iter().any(|e| match e.split_once('@') {
         Some(("", d)) => glob(d, dom),
         Some(_) => glob(e, &a),
@@ -259,10 +310,13 @@ pub fn php_args(dd: &Path, cfg: &Config, site: Option<&str>) -> Vec<String> {
     }
     let port = door_port(&s, effective_mode(&s, site));
     let mut v = vec!["SMTP=127.0.0.1".to_string(), format!("smtp_port={port}")];
-    if !cfg!(windows) {
-        if let Some(m) = exe {
-            v.push(format!("sendmail_path={} sendmail -S 127.0.0.1:{port}", m.display()));
-        }
+    if !cfg!(windows)
+        && let Some(m) = exe
+    {
+        v.push(format!(
+            "sendmail_path={} sendmail -S 127.0.0.1:{port}",
+            m.display()
+        ));
     }
     v
 }
@@ -288,7 +342,11 @@ pub fn check_site_mode(dd: &Path, mode: &str) -> Result<(), String> {
 // ---------------------------------------------------------------- program
 
 fn exe_name() -> &'static str {
-    if cfg!(windows) { "mailpit.exe" } else { "mailpit" }
+    if cfg!(windows) {
+        "mailpit.exe"
+    } else {
+        "mailpit"
+    }
 }
 
 /// Installed versions, newest first: every `bin/mailpit/v<version>` that holds the program.
@@ -297,16 +355,26 @@ pub fn versions(bin: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_prefix('v')).map(String::from))
-        .filter(|n| crate::toolman::version_ok(n) && bin.join(format!("v{n}")).join(exe_name()).is_file())
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix('v'))
+                .map(String::from)
+        })
+        .filter(|n| {
+            crate::toolman::version_ok(n) && bin.join(format!("v{n}")).join(exe_name()).is_file()
+        })
         .collect();
-    v.sort_by(|a, b| phpman::version_key(b).cmp(&phpman::version_key(a)));
+    v.sort_by_key(|a| std::cmp::Reverse(phpman::version_key(a)));
     v
 }
 
 /// The newest installed program, or one dropped straight into `bin/mailpit` (version unknown).
 pub fn exe_path(bin: &Path) -> Option<PathBuf> {
-    versions(bin).first().map(|v| bin.join(format!("v{v}")).join(exe_name())).or_else(|| Some(bin.join(exe_name())).filter(|p| p.is_file()))
+    versions(bin)
+        .first()
+        .map(|v| bin.join(format!("v{v}")).join(exe_name()))
+        .or_else(|| Some(bin.join(exe_name())).filter(|p| p.is_file()))
 }
 
 pub fn current_version(bin: &Path) -> Option<String> {
@@ -324,27 +392,49 @@ pub struct Release {
 }
 
 fn asset_name() -> &'static str {
-    if cfg!(target_arch = "aarch64") { "mailpit-windows-arm64.zip" } else { "mailpit-windows-amd64.zip" }
+    if cfg!(target_arch = "aarch64") {
+        "mailpit-windows-arm64.zip"
+    } else {
+        "mailpit-windows-amd64.zip"
+    }
 }
 
 /// The Windows build of a GitHub "latest release" answer. The download must live on the project's own release page and
 /// carry the SHA-256 GitHub computed for it; anything else is refused.
 pub fn parse_release(json: &str) -> Result<Release, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("unreadable release answer: {e}"))?;
-    let version = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    let v: Value =
+        serde_json::from_str(json).map_err(|e| format!("unreadable release answer: {e}"))?;
+    let version = v["tag_name"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
     if !crate::toolman::version_ok(&version) {
         return Err("the release has no usable version".into());
     }
-    let a = v["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"] == asset_name())).ok_or_else(|| format!("the release has no {}", asset_name()))?;
+    let a = v["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|a| a["name"] == asset_name()))
+        .ok_or_else(|| format!("the release has no {}", asset_name()))?;
     let url = a["browser_download_url"].as_str().unwrap_or("").to_string();
-    if !url.starts_with(DOWNLOAD_PREFIX) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if !url.starts_with(DOWNLOAD_PREFIX) || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err("the download address is not on Mailpit's release page".into());
     }
-    let sha = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_ascii_lowercase();
+    let sha = a["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("the release has no SHA-256 to check the download against".into());
     }
-    Ok(Release { version, url, sha256: sha, size: a["size"].as_u64().unwrap_or(0) })
+    Ok(Release {
+        version,
+        url,
+        sha256: sha,
+        size: a["size"].as_u64().unwrap_or(0),
+    })
 }
 
 struct Checked {
@@ -360,58 +450,112 @@ fn latest_cache() -> &'static Mutex<Option<Checked>> {
 
 /// Asks GitHub for the newest release; the answer is reused for ten minutes unless `force`.
 pub async fn latest(force: bool) -> Result<Release, String> {
-    if !force {
-        if let Some(c) = latest_cache().lock().unwrap().as_ref().filter(|c| c.when.elapsed() < Duration::from_secs(600)) {
-            return c.rel.clone();
-        }
+    if !force
+        && let Some(c) = latest_cache()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|c| c.when.elapsed() < Duration::from_secs(600))
+    {
+        return c.rel.clone();
     }
     let out = phpman::curl()
-        .args(["-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: rustamp-server", LATEST_API])
+        .args([
+            "-fsSL",
+            "--max-time",
+            "20",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: rustamp-server",
+            LATEST_API,
+        ])
         .output()
         .await
         .map_err(|e| format!("cannot run curl: {e}"))?;
     let rel = if out.status.success() {
         parse_release(&String::from_utf8_lossy(&out.stdout))
     } else {
-        Err(format!("cannot reach github.com: {}", String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "cannot reach github.com: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     };
-    *latest_cache().lock().unwrap() = Some(Checked { at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), when: Instant::now(), rel: rel.clone() });
+    *latest_cache().lock().unwrap() = Some(Checked {
+        at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        when: Instant::now(),
+        rel: rel.clone(),
+    });
     rel
 }
 
 fn fallback() -> Option<Release> {
-    (!cfg!(target_arch = "aarch64")).then(|| Release { version: FALLBACK_VERSION.into(), url: FALLBACK_URL.into(), sha256: FALLBACK_SHA256.into(), size: FALLBACK_SIZE })
+    (!cfg!(target_arch = "aarch64")).then(|| Release {
+        version: FALLBACK_VERSION.into(),
+        url: FALLBACK_URL.into(),
+        sha256: FALLBACK_SHA256.into(),
+        size: FALLBACK_SIZE,
+    })
 }
 
 pub async fn alive(d: &Arc<Daemon>) -> bool {
-    matches!(d.mail.lock().await.as_mut().map(|c| c.try_wait()), Some(Ok(None)))
+    matches!(
+        d.mail.lock().await.as_mut().map(|c| c.try_wait()),
+        Some(Ok(None))
+    )
 }
 
 fn busy(port: u16) -> bool {
-    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok()
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(300),
+    )
+    .is_ok()
 }
 
 pub async fn start(d: &Arc<Daemon>) -> Result<(), String> {
     let cfg = d.config().await;
     let s = load(&d.dir);
-    let Some(exe) = exe_path(&cfg.bin_dir("mailpit")) else { return Err("Mailpit is not installed yet".into()) };
+    let Some(exe) = exe_path(&cfg.bin_dir("mailpit")) else {
+        return Err("Mailpit is not installed yet".into());
+    };
     check_relay(&s.relay)?;
     let mut g = d.mail.lock().await;
     if matches!(g.as_mut().map(|c| c.try_wait()), Some(Ok(None))) {
         return Ok(());
     }
     *g = None;
-    for (p, what) in [(s.smtp_port, "SMTP"), (s.smtp_port + 1, "SMTP door for listed recipients"), (s.smtp_port + 2, "SMTP door for everyone"), (s.ui_port, "web")] {
+    for (p, what) in [
+        (s.smtp_port, "SMTP"),
+        (s.smtp_port + 1, "SMTP door for listed recipients"),
+        (s.smtp_port + 2, "SMTP door for everyone"),
+        (s.ui_port, "web"),
+    ] {
         if busy(p) {
-            return Err(format!("port {p} ({what}) is already used by another program: change it in the Mail settings"));
+            return Err(format!(
+                "port {p} ({what}) is already used by another program: change it in the Mail settings"
+            ));
         }
     }
     let logs = cfg.logs_dir();
     let _ = std::fs::create_dir_all(&logs);
     let data = d.dir.join("mailpit");
     let _ = std::fs::create_dir_all(&data);
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("mailpit.log")).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
-    let log2 = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("mailpit.log")).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join("mailpit.log"))
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    let log2 = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join("mailpit.log"))
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     let mut c = Command::new(&exe);
     c.arg("--listen").arg(format!("127.0.0.1:{}", s.ui_port));
     c.arg("--smtp").arg(format!("127.0.0.1:{}", s.smtp_port));
@@ -421,15 +565,26 @@ pub async fn start(d: &Arc<Daemon>) -> Result<(), String> {
     for (k, v) in relay_env(&s.relay)? {
         c.env(k, v);
     }
-    c.current_dir(&data).stdin(Stdio::null()).stdout(log).stderr(log2).kill_on_drop(true);
+    c.current_dir(&data)
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(log2)
+        .kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
-    let mut child = c.spawn().map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
     for _ in 0..60 {
         if let Ok(Some(st)) = child.try_wait() {
-            return Err(format!("Mailpit exited right away ({st}); see {}", logs.join("mailpit.log").display()));
+            return Err(format!(
+                "Mailpit exited right away ({st}); see {}",
+                logs.join("mailpit.log").display()
+            ));
         }
-        if TcpStream::connect(("127.0.0.1", s.ui_port)).await.is_ok() && TcpStream::connect(("127.0.0.1", s.smtp_port)).await.is_ok() {
+        if TcpStream::connect(("127.0.0.1", s.ui_port)).await.is_ok()
+            && TcpStream::connect(("127.0.0.1", s.smtp_port)).await.is_ok()
+        {
             if let Err(e) = open_doors(d, &s).await {
                 let _ = child.kill().await;
                 return Err(e);
@@ -441,7 +596,14 @@ pub async fn start(d: &Arc<Daemon>) -> Result<(), String> {
                 "matching" => "new sites pass mail to the listed recipients only",
                 _ => "new sites keep mail here only",
             };
-            rustamp_core::logs::info("mail", "", &format!("Mailpit is running (SMTP {}, web {}): {mode}", s.smtp_port, s.ui_port));
+            rustamp_core::logs::info(
+                "mail",
+                "",
+                &format!(
+                    "Mailpit is running (SMTP {}, web {}): {mode}",
+                    s.smtp_port, s.ui_port
+                ),
+            );
             configure_php(&cfg.bin_dir("php"), &s);
             return Ok(());
         }
@@ -476,16 +638,25 @@ pub async fn autostart(d: &Arc<Daemon>) {
 /// Point one php.ini at the catcher. Returns true when the file changed.
 pub fn configure_ini(dir: &Path, smtp_port: u16, mailpit: Option<&Path>) -> bool {
     let ini = dir.join("php.ini");
-    let Ok(text) = std::fs::read_to_string(&ini) else { return false };
+    let Ok(text) = std::fs::read_to_string(&ini) else {
+        return false;
+    };
     let mut t = phpman::set_ini_key(&text, "SMTP", "127.0.0.1");
     t = phpman::set_ini_key(&t, "smtp_port", &smtp_port.to_string());
-    if phpman::get_ini_value(&t, "sendmail_from").map(|v| v.is_empty()).unwrap_or(true) {
+    if phpman::get_ini_value(&t, "sendmail_from")
+        .map(|v| v.is_empty())
+        .unwrap_or(true)
+    {
         t = phpman::set_ini_key(&t, "sendmail_from", "rustamp@localhost");
     }
-    if !cfg!(windows) {
-        if let Some(m) = mailpit {
-            t = phpman::set_ini_key(&t, "sendmail_path", &format!("\"{} sendmail -S 127.0.0.1:{smtp_port}\"", m.display()));
-        }
+    if !cfg!(windows)
+        && let Some(m) = mailpit
+    {
+        t = phpman::set_ini_key(
+            &t,
+            "sendmail_path",
+            &format!("\"{} sendmail -S 127.0.0.1:{smtp_port}\"", m.display()),
+        );
     }
     if t == text {
         return false;
@@ -495,15 +666,28 @@ pub fn configure_ini(dir: &Path, smtp_port: u16, mailpit: Option<&Path>) -> bool
 
 /// Every installed PHP learns where to send mail. Idempotent.
 pub fn configure_php(bin_php: &Path, s: &Settings) -> usize {
-    let exe = exe_path(&bin_php.parent().map(|p| p.join("mailpit")).unwrap_or_default());
-    phpman::installed(bin_php, None).iter().filter(|i| configure_ini(&i.dir, s.smtp_port, exe.as_deref())).count()
+    let exe = exe_path(
+        &bin_php
+            .parent()
+            .map(|p| p.join("mailpit"))
+            .unwrap_or_default(),
+    );
+    phpman::installed(bin_php, None)
+        .iter()
+        .filter(|i| configure_ini(&i.dir, s.smtp_port, exe.as_deref()))
+        .count()
 }
 
 /// For a PHP that was just installed: same setup when Mail is on.
 pub fn configure_new_php(dir: &Path, dd: &Path, bin_php: &Path) {
     let s = load(dd);
     if s.enabled {
-        let exe = exe_path(&bin_php.parent().map(|p| p.join("mailpit")).unwrap_or_default());
+        let exe = exe_path(
+            &bin_php
+                .parent()
+                .map(|p| p.join("mailpit"))
+                .unwrap_or_default(),
+        );
         configure_ini(dir, s.smtp_port, exe.as_deref());
     }
 }
@@ -514,7 +698,10 @@ pub fn configure_new_php(dir: &Path, dd: &Path, bin_php: &Path) {
 /// `update == true`: only when a newer release than the installed one exists. A running Mailpit is restarted afterwards.
 pub async fn install(d: &Arc<Daemon>, update: bool) -> Reply {
     if !cfg!(windows) {
-        return Err(fail(StatusCode::NOT_IMPLEMENTED, "automatic download is for Windows. Put the mailpit binary into <root>/bin/mailpit yourself."));
+        return Err(fail(
+            StatusCode::NOT_IMPLEMENTED,
+            "automatic download is for Windows. Put the mailpit binary into <root>/bin/mailpit yourself.",
+        ));
     }
     let cfg = d.config().await;
     let bin = cfg.bin_dir("mailpit");
@@ -527,8 +714,19 @@ pub async fn install(d: &Arc<Daemon>, update: bool) -> Reply {
         Err(e) if !update => fallback().ok_or_else(|| fail(StatusCode::BAD_GATEWAY, e))?,
         Err(e) => return Err(fail(StatusCode::BAD_GATEWAY, e)),
     };
-    if update && have.as_deref().map(|h| phpman::version_key(h) >= phpman::version_key(&rel.version)).unwrap_or(false) {
-        return Err(fail(StatusCode::CONFLICT, format!("Mailpit {} is already the newest version", have.unwrap_or_default())));
+    if update
+        && have
+            .as_deref()
+            .map(|h| phpman::version_key(h) >= phpman::version_key(&rel.version))
+            .unwrap_or(false)
+    {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            format!(
+                "Mailpit {} is already the newest version",
+                have.unwrap_or_default()
+            ),
+        ));
     }
     if versions(&bin).contains(&rel.version) {
         return Ok(json!({ "ok": true, "already": true }));
@@ -538,7 +736,17 @@ pub async fn install(d: &Arc<Daemon>, update: bool) -> Reply {
         if matches!(g.get(JOB), Some(j) if !matches!(j.state, "done" | "error")) {
             return Ok(json!({ "ok": true, "already": true }));
         }
-        g.insert(JOB.into(), Job { id: JOB.into(), version: format!("Mailpit {}", rel.version), state: "downloading", received: 0, total: rel.size, error: None });
+        g.insert(
+            JOB.into(),
+            Job {
+                id: JOB.into(),
+                version: format!("Mailpit {}", rel.version),
+                state: "downloading",
+                received: 0,
+                total: rel.size,
+                error: None,
+            },
+        );
     }
     let d2 = d.clone();
     let ver = rel.version.clone();
@@ -552,7 +760,11 @@ pub async fn install(d: &Arc<Daemon>, update: bool) -> Reply {
                 if was_running {
                     stop(&d2).await;
                     if let Err(e) = start(&d2).await {
-                        rustamp_core::logs::error("mail", "", &format!("could not restart Mailpit after the update: {e}"));
+                        rustamp_core::logs::error(
+                            "mail",
+                            "",
+                            &format!("could not restart Mailpit after the update: {e}"),
+                        );
                     }
                 }
                 phpman::set(&d2.downloads, JOB, |j| j.state = "done");
@@ -577,12 +789,22 @@ fn prune(bin: &Path) {
 }
 
 async fn install_inner(jobs: &phpman::Jobs, bin: &Path, rel: &Release) -> Result<(), String> {
-    let root = bin.parent().and_then(|p| p.parent()).unwrap_or(bin).to_path_buf();
+    let root = bin
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap_or(bin)
+        .to_path_buf();
     let tmp = root.join("bin").join(".downloads");
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let part = tmp.join("mailpit.zip.part");
     let _ = std::fs::remove_file(&part);
-    let mut child = phpman::curl().args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"]).arg(&part).arg(&rel.url).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run curl: {e}"))?;
+    let mut child = phpman::curl()
+        .args(["-fL", "--retry", "2", "--connect-timeout", "15", "-o"])
+        .arg(&part)
+        .arg(&rel.url)
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run curl: {e}"))?;
     let status = loop {
         tokio::select! {
             st = child.wait() => break st.map_err(|e| e.to_string())?,
@@ -598,10 +820,16 @@ async fn install_inner(jobs: &phpman::Jobs, bin: &Path, rel: &Release) -> Result
     }
     phpman::set(jobs, JOB, |j| j.state = "verifying");
     let p2 = part.clone();
-    let got = tokio::task::spawn_blocking(move || phpman::sha256_file(&p2)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let got = tokio::task::spawn_blocking(move || phpman::sha256_file(&p2))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
     if got != rel.sha256 {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("SHA-256 mismatch (expected {}, got {got}); file discarded", rel.sha256));
+        return Err(format!(
+            "SHA-256 mismatch (expected {}, got {got}); file discarded",
+            rel.sha256
+        ));
     }
     phpman::set(jobs, JOB, |j| j.state = "extracting");
     std::fs::create_dir_all(bin).map_err(|e| e.to_string())?;
@@ -627,18 +855,41 @@ async fn install_inner(jobs: &phpman::Jobs, bin: &Path, rel: &Release) -> Result
 
 /// Tiny HTTP/1.0 client for Mailpit's own API on loopback (JSON in, JSON out).
 async fn local(method: &str, port: u16, path: &str, body: Option<&Value>) -> Result<Value, String> {
-    let mut s = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(("127.0.0.1", port))).await.map_err(|_| "timeout".to_string())?.map_err(|e| e.to_string())?;
+    let mut s = tokio::time::timeout(
+        Duration::from_secs(3),
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| "timeout".to_string())?
+    .map_err(|e| e.to_string())?;
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
-    let extra = if body.is_some() { format!("Content-Type: application/json\r\nContent-Length: {}\r\n", payload.len()) } else { String::new() };
+    let extra = if body.is_some() {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            payload.len()
+        )
+    } else {
+        String::new()
+    };
     s.write_all(format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n{extra}Connection: close\r\n\r\n{payload}").as_bytes()).await.map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf)).await.map_err(|_| "timeout".to_string())?.map_err(|e| e.to_string())?;
+    tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf))
+        .await
+        .map_err(|_| "timeout".to_string())?
+        .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n").ok_or("bad reply")?;
     if !head.contains(" 200") && !head.contains(" 201") {
         let first = head.lines().next().unwrap_or("error").to_string();
-        let why = serde_json::from_str::<Value>(body).ok().and_then(|v| v["Error"].as_str().map(str::to_string)).unwrap_or_else(|| body.trim().chars().take(300).collect());
-        return Err(if why.is_empty() { first } else { format!("{first}: {why}") });
+        let why = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v["Error"].as_str().map(str::to_string))
+            .unwrap_or_else(|| body.trim().chars().take(300).collect());
+        return Err(if why.is_empty() {
+            first
+        } else {
+            format!("{first}: {why}")
+        });
     }
     Ok(serde_json::from_str(body).unwrap_or(Value::Null))
 }
@@ -647,7 +898,10 @@ async fn line(s: &mut TcpStream) -> Result<String, String> {
     let mut out = String::new();
     let mut b = [0u8; 1];
     loop {
-        tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut b)).await.map_err(|_| "the mail server did not answer".to_string())?.map_err(|e| e.to_string())?;
+        tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut b))
+            .await
+            .map_err(|_| "the mail server did not answer".to_string())?
+            .map_err(|e| e.to_string())?;
         if b[0] == b'\n' {
             break;
         }
@@ -665,7 +919,10 @@ async fn line(s: &mut TcpStream) -> Result<String, String> {
 async fn reply(s: &mut TcpStream) -> Result<(u16, String), String> {
     loop {
         let l = line(s).await?;
-        let code: u16 = l.get(0..3).and_then(|c| c.parse().ok()).ok_or_else(|| format!("unexpected answer: {l}"))?;
+        let code: u16 = l
+            .get(0..3)
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| format!("unexpected answer: {l}"))?;
         if l.as_bytes().get(3) != Some(&b'-') {
             return Ok((code, l));
         }
@@ -674,14 +931,24 @@ async fn reply(s: &mut TcpStream) -> Result<(u16, String), String> {
 
 /// Hands one message to an SMTP server on loopback (Mailpit). `data` is the message as it travels (CRLF lines, no final dot).
 async fn smtp_submit(port: u16, from: &str, rcpt: &[String], data: &[u8]) -> Result<(), String> {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
+    let mut s = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|e| e.to_string())?;
     let want = |r: (u16, String), ok: &[u16]| if ok.contains(&r.0) { Ok(()) } else { Err(r.1) };
     want(reply(&mut s).await?, &[220])?;
-    let mut cmds = vec![("EHLO rustamp.local".to_string(), vec![250u16]), (format!("MAIL FROM:<{from}>"), vec![250])];
-    cmds.extend(rcpt.iter().map(|r| (format!("RCPT TO:<{r}>"), vec![250, 251])));
+    let mut cmds = vec![
+        ("EHLO rustamp.local".to_string(), vec![250u16]),
+        (format!("MAIL FROM:<{from}>"), vec![250]),
+    ];
+    cmds.extend(
+        rcpt.iter()
+            .map(|r| (format!("RCPT TO:<{r}>"), vec![250, 251])),
+    );
     cmds.push(("DATA".to_string(), vec![354]));
     for (cmd, ok) in cmds {
-        s.write_all(format!("{cmd}\r\n").as_bytes()).await.map_err(|e| e.to_string())?;
+        s.write_all(format!("{cmd}\r\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         want(reply(&mut s).await?, &ok)?;
     }
     let mut out = Vec::with_capacity(data.len() + 16);
@@ -701,8 +968,16 @@ async fn smtp_submit(port: u16, from: &str, rcpt: &[String], data: &[u8]) -> Res
     Ok(())
 }
 
-async fn smtp_send(port: u16, from: &str, to: &str, subject: &str, body: &str) -> Result<(), String> {
-    let msg = format!("From: RUSTAMP Server <{from}>\r\nTo: <{to}>\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n");
+async fn smtp_send(
+    port: u16,
+    from: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+) -> Result<(), String> {
+    let msg = format!(
+        "From: RUSTAMP Server <{from}>\r\nTo: <{to}>\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+    );
     smtp_submit(port, from, &[to.to_string()], msg.as_bytes()).await
 }
 
@@ -712,8 +987,15 @@ const MAX_MAIL: usize = 25 * 1024 * 1024;
 
 fn unique() -> String {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("{t:x}.{:x}.{:x}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), std::process::id())
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{t:x}.{:x}.{:x}",
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::process::id()
+    )
 }
 
 /// The `Message-ID` of a message (with its angle brackets), if the header block has one.
@@ -724,7 +1006,11 @@ fn message_id(data: &[u8]) -> Option<String> {
         if l.is_empty() {
             return None;
         }
-        if l.len() > 11 && l.get(..11).map(|h| h.eq_ignore_ascii_case("message-id:")).unwrap_or(false) {
+        if l.len() > 11
+            && l.get(..11)
+                .map(|h| h.eq_ignore_ascii_case("message-id:"))
+                .unwrap_or(false)
+        {
             let v = l[11..].trim();
             return (!v.is_empty()).then(|| v.to_string());
         }
@@ -733,7 +1019,15 @@ fn message_id(data: &[u8]) -> Option<String> {
 }
 
 fn urlenc(v: &str) -> String {
-    v.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    v.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 /// `<me@x.com> SIZE=100` → `me@x.com`
@@ -746,28 +1040,50 @@ fn angle(v: &str) -> String {
 }
 
 async fn say(r: &mut BufReader<TcpStream>, text: &str) -> Result<(), String> {
-    r.get_mut().write_all(text.as_bytes()).await.map_err(|e| e.to_string())
+    r.get_mut()
+        .write_all(text.as_bytes())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Asks Mailpit to send an already caught message on to `to` through the SMTP server.
 async fn release(s: &Settings, id: &str, to: &[String]) -> Result<(), String> {
-    let q = format!("/api/v1/search?limit=1&query={}", urlenc(&format!("message-id:{}", id.trim_start_matches('<').trim_end_matches('>'))));
+    let q = format!(
+        "/api/v1/search?limit=1&query={}",
+        urlenc(&format!(
+            "message-id:{}",
+            id.trim_start_matches('<').trim_end_matches('>')
+        ))
+    );
     let mut mid = None;
     for _ in 0..4 {
-        if let Ok(v) = local("GET", s.ui_port, &q, None).await {
-            if let Some(i) = v["messages"][0]["ID"].as_str() {
-                mid = Some(i.to_string());
-                break;
-            }
+        if let Ok(v) = local("GET", s.ui_port, &q, None).await
+            && let Some(i) = v["messages"][0]["ID"].as_str()
+        {
+            mid = Some(i.to_string());
+            break;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
     let mid = mid.ok_or("the message was not found in the inbox")?;
-    local("POST", s.ui_port, &format!("/api/v1/message/{mid}/release"), Some(&json!({ "To": to }))).await.map(|_| ())
+    local(
+        "POST",
+        s.ui_port,
+        &format!("/api/v1/message/{mid}/release"),
+        Some(&json!({ "To": to })),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// One message from a site: always kept in the inbox, then passed on to whoever `mode` allows.
-async fn pass(d: &Arc<Daemon>, from: &str, rcpt: &[String], mut data: Vec<u8>, mode: &str) -> Result<(), String> {
+async fn pass(
+    d: &Arc<Daemon>,
+    from: &str,
+    rcpt: &[String],
+    mut data: Vec<u8>,
+    mode: &str,
+) -> Result<(), String> {
     let s = load(&d.dir);
     let id = match message_id(&data) {
         Some(id) => id,
@@ -782,18 +1098,39 @@ async fn pass(d: &Arc<Daemon>, from: &str, rcpt: &[String], mut data: Vec<u8>, m
     smtp_submit(s.smtp_port, from, rcpt, &data).await?;
     let out: Vec<String> = match mode {
         "all" => rcpt.to_vec(),
-        _ => rcpt.iter().filter(|a| may_leave(&s.relay.only, a)).cloned().collect(),
+        _ => rcpt
+            .iter()
+            .filter(|a| may_leave(&s.relay.only, a))
+            .cloned()
+            .collect(),
     };
     if s.relay.host.is_empty() {
-        rustamp_core::logs::warn("mail", "", "a site asked to send mail out, but no SMTP server is set on the Mail page: it was only kept in the inbox");
+        rustamp_core::logs::warn(
+            "mail",
+            "",
+            "a site asked to send mail out, but no SMTP server is set on the Mail page: it was only kept in the inbox",
+        );
         return Ok(());
     }
     if out.is_empty() {
         return Ok(());
     }
     match release(&s, &id, &out).await {
-        Ok(()) => rustamp_core::logs::info("mail", "", &format!("passed on to {} through {}", out.join(", "), s.relay.host)),
-        Err(e) => rustamp_core::logs::error("mail", "", &format!("kept in the inbox, but could not be sent to {} through {}:{}: {e}. Use “Test connection” on the Mail page to find out which setting is wrong", out.join(", "), s.relay.host, s.relay.port)),
+        Ok(()) => rustamp_core::logs::info(
+            "mail",
+            "",
+            &format!("passed on to {} through {}", out.join(", "), s.relay.host),
+        ),
+        Err(e) => rustamp_core::logs::error(
+            "mail",
+            "",
+            &format!(
+                "kept in the inbox, but could not be sent to {} through {}:{}: {e}. Use “Test connection” on the Mail page to find out which setting is wrong",
+                out.join(", "),
+                s.relay.host,
+                s.relay.port
+            ),
+        ),
     }
     Ok(())
 }
@@ -806,7 +1143,11 @@ async fn serve(d: &Arc<Daemon>, sock: TcpStream, mode: &'static str) -> Result<(
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        if r.read_until(b'\n', &mut buf).await.map_err(|e| e.to_string())? == 0 {
+        if r.read_until(b'\n', &mut buf)
+            .await
+            .map_err(|e| e.to_string())?
+            == 0
+        {
             return Ok(());
         }
         if buf.len() > 4096 {
@@ -815,7 +1156,11 @@ async fn serve(d: &Arc<Daemon>, sock: TcpStream, mode: &'static str) -> Result<(
         let l = String::from_utf8_lossy(&buf).trim().to_string();
         let u = l.to_ascii_uppercase();
         if u.starts_with("EHLO") {
-            say(&mut r, "250-rustamp\r\n250-8BITMIME\r\n250 SIZE 26214400\r\n").await?;
+            say(
+                &mut r,
+                "250-rustamp\r\n250-8BITMIME\r\n250 SIZE 26214400\r\n",
+            )
+            .await?;
         } else if u.starts_with("HELO") {
             say(&mut r, "250 rustamp\r\n").await?;
         } else if u.starts_with("MAIL FROM:") {
@@ -839,13 +1184,21 @@ async fn serve(d: &Arc<Daemon>, sock: TcpStream, mode: &'static str) -> Result<(
             let (mut data, mut big) = (Vec::new(), false);
             loop {
                 buf.clear();
-                if r.read_until(b'\n', &mut buf).await.map_err(|e| e.to_string())? == 0 {
+                if r.read_until(b'\n', &mut buf)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    == 0
+                {
                     return Ok(());
                 }
                 if buf == b".\r\n" || buf == b".\n" {
                     break;
                 }
-                let line = if buf.starts_with(b"..") { &buf[1..] } else { &buf[..] };
+                let line = if buf.starts_with(b"..") {
+                    &buf[1..]
+                } else {
+                    &buf[..]
+                };
                 if data.len() + line.len() > MAX_MAIL {
                     big = true;
                 } else if !big {
@@ -858,7 +1211,11 @@ async fn serve(d: &Arc<Daemon>, sock: TcpStream, mode: &'static str) -> Result<(
                 match pass(d, &from, &rcpt, data, mode).await {
                     Ok(()) => say(&mut r, "250 queued\r\n").await?,
                     Err(e) => {
-                        rustamp_core::logs::error("mail", "", &format!("could not keep a message: {e}"));
+                        rustamp_core::logs::error(
+                            "mail",
+                            "",
+                            &format!("could not keep a message: {e}"),
+                        );
                         say(&mut r, "451 the mail inbox is not available\r\n").await?
                     }
                 }
@@ -898,7 +1255,8 @@ async fn open_doors(d: &Arc<Daemon>, s: &Settings) -> Result<(), String> {
             while let Ok((sock, _)) = l.accept().await {
                 let d3 = d2.clone();
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(120), serve(&d3, sock, mode)).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(120), serve(&d3, sock, mode))
+                        .await;
                 });
             }
         });
@@ -930,40 +1288,94 @@ pub async fn test_relay(d: &Arc<Daemon>) -> Reply {
     let r = load(&d.dir).relay;
     let log = rustamp_core::logs::error;
     if r.host.is_empty() {
-        return Err(fail(StatusCode::BAD_REQUEST, "enter the SMTP server and save first"));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "enter the SMTP server and save first",
+        ));
     }
     if r.auth != "none" && r.user.is_empty() {
-        log("mail", "", "SMTP test not run: this login needs a user name");
-        return Err(fail(StatusCode::BAD_REQUEST, "this login needs a user name"));
+        log(
+            "mail",
+            "",
+            "SMTP test not run: this login needs a user name",
+        );
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "this login needs a user name",
+        ));
     }
     let pass = if r.auth == "none" {
         String::new()
     } else if r.pass.is_empty() {
         log("mail", "", "SMTP test not run: no password is saved");
-        return Err(fail(StatusCode::BAD_REQUEST, "no password is saved yet: type it and press Save first"));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "no password is saved yet: type it and press Save first",
+        ));
     } else {
         match secret::reveal(&r.pass) {
             Ok(p) => p,
             Err(e) => {
-                log("mail", "", &format!("SMTP test not run: the saved password cannot be read ({e}). Type it again and save"));
-                return Err(fail(StatusCode::CONFLICT, format!("the saved password cannot be read ({e}): type it again and press Save")));
+                log(
+                    "mail",
+                    "",
+                    &format!(
+                        "SMTP test not run: the saved password cannot be read ({e}). Type it again and save"
+                    ),
+                );
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "the saved password cannot be read ({e}): type it again and press Save"
+                    ),
+                ));
             }
         }
     };
     let at = format!("{}:{}", r.host, r.port);
-    rustamp_core::logs::info("mail", "", &format!("testing the SMTP account {} on {at} ({}, login: {})", if r.user.is_empty() { "(no user)" } else { &r.user }, r.security, r.auth));
+    rustamp_core::logs::info(
+        "mail",
+        "",
+        &format!(
+            "testing the SMTP account {} on {at} ({}, login: {})",
+            if r.user.is_empty() {
+                "(no user)"
+            } else {
+                &r.user
+            },
+            r.security,
+            r.auth
+        ),
+    );
     let rep = crate::smtpprobe::run(&r, &pass, &[]).await;
     for st in &rep.steps {
         let line = format!("SMTP test {at} · {}: {} ({} ms)", st.id, st.detail, st.ms);
-        if st.ok { rustamp_core::logs::info("mail", "", &line) } else { rustamp_core::logs::error("mail", "", &line) }
+        if st.ok {
+            rustamp_core::logs::info("mail", "", &line)
+        } else {
+            rustamp_core::logs::error("mail", "", &line)
+        }
     }
     if rep.ok {
-        rustamp_core::logs::info("mail", "", &format!("the SMTP account works: {at} accepted the connection and the login"));
+        rustamp_core::logs::info(
+            "mail",
+            "",
+            &format!("the SMTP account works: {at} accepted the connection and the login"),
+        );
     } else {
-        rustamp_core::logs::error("mail", "", &format!("the SMTP account is not working: {}", rep.hint));
+        rustamp_core::logs::error(
+            "mail",
+            "",
+            &format!("the SMTP account is not working: {}", rep.hint),
+        );
     }
     let mut out = rep.json(&r);
-    out["at"] = json!(SystemTime::now().duration_since(UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0));
+    out["at"] = json!(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|t| t.as_secs())
+            .unwrap_or(0)
+    );
     *last_test().lock().unwrap() = Some(out.clone());
     Ok(out)
 }
@@ -974,7 +1386,13 @@ pub async fn status(d: &Arc<Daemon>) -> Value {
     let exe = exe_path(&cfg.bin_dir("mailpit"));
     let running = alive(d).await;
     let job = d.downloads.lock().unwrap().get(JOB).cloned();
-    let counts = if running { local("GET", s.ui_port, "/api/v1/messages?limit=1", None).await.ok() } else { None };
+    let counts = if running {
+        local("GET", s.ui_port, "/api/v1/messages?limit=1", None)
+            .await
+            .ok()
+    } else {
+        None
+    };
     let r = &s.relay;
     let bin = cfg.bin_dir("mailpit");
     let have = current_version(&bin);
@@ -1032,7 +1450,11 @@ pub async fn update(d: &Arc<Daemon>, v: &Value) -> Reply {
     let port = |k: &str| -> Result<Option<u16>, (StatusCode, String)> {
         match v.get(k) {
             None | Some(Value::Null) => Ok(None),
-            Some(n) => n.as_u64().filter(|p| (1024..=65535).contains(p)).map(|p| Some(p as u16)).ok_or_else(|| fail(StatusCode::BAD_REQUEST, format!("{k} must be 1024-65535"))),
+            Some(n) => n
+                .as_u64()
+                .filter(|p| (1024..=65535).contains(p))
+                .map(|p| Some(p as u16))
+                .ok_or_else(|| fail(StatusCode::BAD_REQUEST, format!("{k} must be 1024-65535"))),
         }
     };
     if let Some(p) = port("smtp_port")? {
@@ -1042,18 +1464,39 @@ pub async fn update(d: &Arc<Daemon>, v: &Value) -> Reply {
         s.ui_port = p;
     }
     if s.smtp_port > 65533 {
-        return Err(fail(StatusCode::BAD_REQUEST, "the SMTP port must be 1024-65533 (the next two ports are used by the RUSTAMP mail doors)"));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "the SMTP port must be 1024-65533 (the next two ports are used by the RUSTAMP mail doors)",
+        ));
     }
     if (s.smtp_port..=s.smtp_port + 2).contains(&s.ui_port) {
-        return Err(fail(StatusCode::BAD_REQUEST, format!("the web port must not be {}-{}: those are the SMTP ports", s.smtp_port, s.smtp_port + 2)));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "the web port must not be {}-{}: those are the SMTP ports",
+                s.smtp_port,
+                s.smtp_port + 2
+            ),
+        ));
     }
     if let Some(r) = v.get("relay").filter(|r| r.is_object()) {
-        let text = |k: &str, max: usize, cur: &str| -> Result<String, (StatusCode, String)> { r.get(k).and_then(Value::as_str).map(|x| clean(x, max, k)).transpose().map_err(|e| fail(StatusCode::BAD_REQUEST, e)).map(|o| o.unwrap_or_else(|| cur.to_string())) };
+        let text = |k: &str, max: usize, cur: &str| -> Result<String, (StatusCode, String)> {
+            r.get(k)
+                .and_then(Value::as_str)
+                .map(|x| clean(x, max, k))
+                .transpose()
+                .map_err(|e| fail(StatusCode::BAD_REQUEST, e))
+                .map(|o| o.unwrap_or_else(|| cur.to_string()))
+        };
         let cur = s.relay.clone();
         let mut n = Relay {
             mode: text("mode", 20, &cur.mode)?,
             host: text("host", 253, &cur.host)?,
-            port: r.get("port").and_then(Value::as_u64).map(|p| p.min(65535) as u16).unwrap_or(cur.port),
+            port: r
+                .get("port")
+                .and_then(Value::as_u64)
+                .map(|p| p.min(65535) as u16)
+                .unwrap_or(cur.port),
             security: text("security", 20, &cur.security)?,
             auth: text("auth", 20, &cur.auth)?,
             user: text("user", 200, &cur.user)?,
@@ -1063,16 +1506,39 @@ pub async fn update(d: &Arc<Daemon>, v: &Value) -> Reply {
         if r.get("clear_pass").and_then(Value::as_bool) == Some(true) {
             n.pass = String::new();
         }
-        if let Some(p) = r.get("pass").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        if let Some(p) = r
+            .get("pass")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+        {
             if p.chars().count() > 500 || p.chars().any(|c| c.is_control()) {
-                return Err(fail(StatusCode::BAD_REQUEST, "the password is too long or has control characters"));
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    "the password is too long or has control characters",
+                ));
             }
             n.pass = secret::protect(p).map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         }
         check_relay(&n).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
         if n != s.relay {
             *last_test().lock().unwrap() = None;
-            rustamp_core::logs::info("mail", "", &format!("SMTP settings saved: {}:{} ({}, login: {}{}), default for new sites: {}", if n.host.is_empty() { "(none)" } else { &n.host }, n.port, n.security, n.auth, if n.user.is_empty() { String::new() } else { format!(", user {}", n.user) }, n.mode));
+            rustamp_core::logs::info(
+                "mail",
+                "",
+                &format!(
+                    "SMTP settings saved: {}:{} ({}, login: {}{}), default for new sites: {}",
+                    if n.host.is_empty() { "(none)" } else { &n.host },
+                    n.port,
+                    n.security,
+                    n.auth,
+                    if n.user.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", user {}", n.user)
+                    },
+                    n.mode
+                ),
+            );
         }
         s.relay = n;
     }
@@ -1098,18 +1564,43 @@ pub async fn test(d: &Arc<Daemon>, v: &Value) -> Reply {
     if !alive(d).await {
         return Err(fail(StatusCode::CONFLICT, "Mail is not running"));
     }
-    let to = v["to"].as_str().unwrap_or("test@example.com").trim().to_string();
-    if to.len() > 254 || !to.contains('@') || !to.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+' | b'@')) {
-        return Err(fail(StatusCode::BAD_REQUEST, "enter a valid e-mail address"));
+    let to = v["to"]
+        .as_str()
+        .unwrap_or("test@example.com")
+        .trim()
+        .to_string();
+    if to.len() > 254
+        || !to.contains('@')
+        || !to
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+' | b'@'))
+    {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "enter a valid e-mail address",
+        ));
     }
     let s = load(&d.dir);
     // `mode` sends it through the same door a site with that mode would use (default: keep only)
     let mode = v["mode"].as_str().unwrap_or("off");
     if !mode_ok(mode) {
-        return Err(fail(StatusCode::BAD_REQUEST, "mode must be off, matching or all"));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "mode must be off, matching or all",
+        ));
     }
-    smtp_send(door_port(&s, effective_mode(&s, Some(mode))), "rustamp@localhost", &to, "RUSTAMP Server test mail", "If you can read this in the inbox, mail from your local sites works.").await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
-    Ok(json!({ "ok": true, "to": to, "left_computer": effective_mode(&s, Some(mode)) != "off" && (mode == "all" || may_leave(&s.relay.only, &to)) }))
+    smtp_send(
+        door_port(&s, effective_mode(&s, Some(mode))),
+        "rustamp@localhost",
+        &to,
+        "RUSTAMP Server test mail",
+        "If you can read this in the inbox, mail from your local sites works.",
+    )
+    .await
+    .map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
+    Ok(
+        json!({ "ok": true, "to": to, "left_computer": effective_mode(&s, Some(mode)) != "off" && (mode == "all" || may_leave(&s.relay.only, &to)) }),
+    )
 }
 
 /// Deletes every caught message.
@@ -1118,7 +1609,9 @@ pub async fn clear(d: &Arc<Daemon>) -> Reply {
         return Err(fail(StatusCode::CONFLICT, "Mail is not running"));
     }
     let s = load(&d.dir);
-    local("DELETE", s.ui_port, "/api/v1/messages", None).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
+    local("DELETE", s.ui_port, "/api/v1/messages", None)
+        .await
+        .map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
     Ok(status(d).await)
 }
 
@@ -1139,15 +1632,56 @@ mod tests {
     #[test]
     fn release_answer_is_checked() {
         let sha = "6a562cb4d37d5806fa024e0614de7513e0b132934d47bd9b249bed1ff31eced3";
-        let ok = |name: &str, url: &str, digest: &str| format!(r#"{{"tag_name":"v1.40.2","assets":[{{"name":"{name}","browser_download_url":"{url}","size":1234,"digest":"{digest}"}}]}}"#);
-        let good = ok(asset_name(), &format!("{DOWNLOAD_PREFIX}v1.40.2/{}", asset_name()), &format!("sha256:{sha}"));
+        let ok = |name: &str, url: &str, digest: &str| {
+            format!(
+                r#"{{"tag_name":"v1.40.2","assets":[{{"name":"{name}","browser_download_url":"{url}","size":1234,"digest":"{digest}"}}]}}"#
+            )
+        };
+        let good = ok(
+            asset_name(),
+            &format!("{DOWNLOAD_PREFIX}v1.40.2/{}", asset_name()),
+            &format!("sha256:{sha}"),
+        );
         let r = parse_release(&good).unwrap();
-        assert_eq!((r.version.as_str(), r.size, r.sha256.as_str()), ("1.40.2", 1234, sha));
-        assert!(parse_release(&ok(asset_name(), "https://evil.example/mailpit.zip", &format!("sha256:{sha}"))).is_err(), "foreign host");
-        assert!(parse_release(&ok(asset_name(), &format!("{DOWNLOAD_PREFIX}v1/x.zip"), "")).is_err(), "no digest");
-        assert!(parse_release(&ok(asset_name(), &format!("{DOWNLOAD_PREFIX}v1/x.zip"), "sha256:zz")).is_err(), "bad digest");
-        assert!(parse_release(&ok("other.zip", &format!("{DOWNLOAD_PREFIX}v1/x.zip"), &format!("sha256:{sha}"))).is_err(), "no windows build");
-        assert!(parse_release(&good.replace("v1.40.2", "latest")).is_err(), "bad tag");
+        assert_eq!(
+            (r.version.as_str(), r.size, r.sha256.as_str()),
+            ("1.40.2", 1234, sha)
+        );
+        assert!(
+            parse_release(&ok(
+                asset_name(),
+                "https://evil.example/mailpit.zip",
+                &format!("sha256:{sha}")
+            ))
+            .is_err(),
+            "foreign host"
+        );
+        assert!(
+            parse_release(&ok(asset_name(), &format!("{DOWNLOAD_PREFIX}v1/x.zip"), "")).is_err(),
+            "no digest"
+        );
+        assert!(
+            parse_release(&ok(
+                asset_name(),
+                &format!("{DOWNLOAD_PREFIX}v1/x.zip"),
+                "sha256:zz"
+            ))
+            .is_err(),
+            "bad digest"
+        );
+        assert!(
+            parse_release(&ok(
+                "other.zip",
+                &format!("{DOWNLOAD_PREFIX}v1/x.zip"),
+                &format!("sha256:{sha}")
+            ))
+            .is_err(),
+            "no windows build"
+        );
+        assert!(
+            parse_release(&good.replace("v1.40.2", "latest")).is_err(),
+            "bad tag"
+        );
         assert!(parse_release("not json").is_err());
     }
 
@@ -1174,7 +1708,11 @@ mod tests {
         assert!(may_leave("me@shop.test, example.com", "anyone@Example.com"));
         assert!(!may_leave("me@shop.test, example.com", "other@shop.test"));
         assert!(!may_leave("me@shop.test", "me@shop.test.evil.com"));
-        assert!(may_leave("*@x.org", "a@x.org") && may_leave("x.*", "a@x.org") && !may_leave("x.org", "a@sub.x.org"));
+        assert!(
+            may_leave("*@x.org", "a@x.org")
+                && may_leave("x.*", "a@x.org")
+                && !may_leave("x.org", "a@sub.x.org")
+        );
         assert!(!may_leave("", "a@b.c") && !may_leave("b.c", "no-at-sign"));
     }
 
@@ -1185,13 +1723,30 @@ mod tests {
         s.relay.mode = "all".into();
         assert_eq!(effective_mode(&s, None), "off");
         s.relay.host = "smtp.example.com".into();
-        assert_eq!((effective_mode(&s, None), door_port(&s, "all")), ("all", 1027));
+        assert_eq!(
+            (effective_mode(&s, None), door_port(&s, "all")),
+            ("all", 1027)
+        );
         assert_eq!(effective_mode(&s, Some("off")), "off");
-        assert_eq!(effective_mode(&s, Some("matching")), "off", "no recipients listed yet");
+        assert_eq!(
+            effective_mode(&s, Some("matching")),
+            "off",
+            "no recipients listed yet"
+        );
         s.relay.only = "me@x.com".into();
-        assert_eq!((effective_mode(&s, Some("matching")), door_port(&s, "matching")), ("matching", 1026));
+        assert_eq!(
+            (
+                effective_mode(&s, Some("matching")),
+                door_port(&s, "matching")
+            ),
+            ("matching", 1026)
+        );
         assert_eq!(door_port(&s, "off"), 1025);
-        assert_eq!(effective_mode(&s, Some("nonsense")), "all", "an unknown value falls back to the default");
+        assert_eq!(
+            effective_mode(&s, Some("nonsense")),
+            "all",
+            "an unknown value falls back to the default"
+        );
     }
 
     #[test]
@@ -1217,13 +1772,29 @@ mod tests {
         let dir = std::env::temp_dir().join("rustamp-mail-ini-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("php.ini"), "[mail function]\nSMTP = localhost\nsmtp_port = 25\n;sendmail_from = me@example.com\n").unwrap();
+        std::fs::write(
+            dir.join("php.ini"),
+            "[mail function]\nSMTP = localhost\nsmtp_port = 25\n;sendmail_from = me@example.com\n",
+        )
+        .unwrap();
         assert!(configure_ini(&dir, 1025, None));
         let t = std::fs::read_to_string(dir.join("php.ini")).unwrap();
-        assert_eq!(phpman::get_ini_value(&t, "SMTP").as_deref(), Some("127.0.0.1"));
-        assert_eq!(phpman::get_ini_value(&t, "smtp_port").as_deref(), Some("1025"));
-        assert_eq!(phpman::get_ini_value(&t, "sendmail_from").as_deref(), Some("rustamp@localhost"));
-        assert!(!configure_ini(&dir, 1025, None), "second run changes nothing");
+        assert_eq!(
+            phpman::get_ini_value(&t, "SMTP").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            phpman::get_ini_value(&t, "smtp_port").as_deref(),
+            Some("1025")
+        );
+        assert_eq!(
+            phpman::get_ini_value(&t, "sendmail_from").as_deref(),
+            Some("rustamp@localhost")
+        );
+        assert!(
+            !configure_ini(&dir, 1025, None),
+            "second run changes nothing"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

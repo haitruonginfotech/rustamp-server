@@ -13,12 +13,21 @@ pub fn dir(root: &Path) -> PathBuf {
 }
 
 pub fn installed(root: &Path) -> bool {
-    crate::dbtools::scan(root).iter().any(|t| t.name == "phpmyadmin")
+    crate::dbtools::scan(root)
+        .iter()
+        .any(|t| t.name == "phpmyadmin")
 }
 
 pub fn version(root: &Path) -> Option<String> {
-    let base = crate::dbtools::scan(root).into_iter().find(|t| t.name == "phpmyadmin").map(|t| t.root).unwrap_or_else(|| dir(root));
-    std::fs::read_to_string(base.join(".rustamp-version")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    let base = crate::dbtools::scan(root)
+        .into_iter()
+        .find(|t| t.name == "phpmyadmin")
+        .map(|t| t.root)
+        .unwrap_or_else(|| dir(root));
+    std::fs::read_to_string(base.join(".rustamp-version"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Writes config.inc.php if the folder has none; rewrites ours (marked) when the port or the account changed.
@@ -27,7 +36,13 @@ pub fn ensure_config(dir: &Path, db_port: u16, user: &str, pass: &str) {
     match std::fs::read_to_string(&f) {
         Ok(t) => {
             if t.contains("// Written by RUSTAMP Server.") {
-                let secret = t.lines().find_map(|l| l.strip_prefix("$cfg['blowfish_secret'] = '").and_then(|r| r.split('\'').next())).map(str::to_string);
+                let secret = t
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("$cfg['blowfish_secret'] = '")
+                            .and_then(|r| r.split('\'').next())
+                    })
+                    .map(str::to_string);
                 let want = config(db_port, user, pass, secret);
                 if want != t {
                     let _ = std::fs::write(&f, want);

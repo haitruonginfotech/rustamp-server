@@ -20,13 +20,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test workspace
         run: cargo test --workspace
-      # Style checks report but do not block yet: the code base predates them. Tighten once they are clean.
-      - name: rustfmt (report only)
-        continue-on-error: true
+      - name: rustfmt
         run: cargo fmt --all -- --check
-      - name: clippy (report only)
+      # Clean on Linux. Windows-only code is linted here for the first time: remove continue-on-error once this job has been green.
+      - name: clippy
         continue-on-error: true
-        run: cargo clippy --workspace --all-targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   ui:
     name: ui syntax

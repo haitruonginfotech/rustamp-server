@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/rustamp-badges.svg" alt="CI: not configured | Latest stable: pending | MIT license | Status: alpha | Rust powered | Windows first | macOS target | Linux planned" width="470" />
+  <img src="docs/assets/rustamp-badges.svg" alt="MIT license | Status: alpha | Rust powered | Windows first | macOS target | Linux planned" width="470" />
 </p>
 
 <p align="center">
@@ -33,7 +33,15 @@
 
 > **Stop fighting ports. Start building.**
 
-**Project status: alpha, Windows first (v0.3.14).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
+**Project status: alpha, Windows first (v0.3.15).** The desktop app, the background daemon and the gateway work today, and a Windows installer is built from each release tag, but there is no stable release yet. macOS and Linux are not available yet. Expect rough edges and breaking changes.
+
+## Install
+
+1. Download the Windows installer (`.exe`) from the [Releases](https://github.com/haitruonginfotech/rustamp-server/releases) page and run it. Windows 10 or 11, 64-bit.
+2. Start **RUSTAMP Server**. It asks for Administrator once per launch, because it edits the hosts file and listens on ports 80 and 443.
+3. Add a site, pick its PHP version, and open `https://<name>.local`. Sites use HTTPS with a local certificate authority created on your machine.
+
+Your sites, databases and mail stay on your machine. If something goes wrong, the message names the cause and the fix; the log is under **Logs** in the app. Known problems are listed in [docs/STATUS.md](docs/STATUS.md).
 
 ## Why RUSTAMP?
 

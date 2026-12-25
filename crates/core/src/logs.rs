@@ -33,7 +33,13 @@ struct Store {
 
 fn store() -> &'static Mutex<Store> {
     static S: OnceLock<Mutex<Store>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(Store { next: 1, buf: VecDeque::new(), dir: None }))
+    S.get_or_init(|| {
+        Mutex::new(Store {
+            next: 1,
+            buf: VecDeque::new(),
+            dir: None,
+        })
+    })
 }
 
 /// Where the mirror files go. Without it entries live in memory only.
@@ -43,7 +49,10 @@ pub fn set_dir(dir: PathBuf) {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn clip(s: &str) -> String {
@@ -73,18 +82,44 @@ fn stamp(ts: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let mo = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if mo <= 2 { y + 1 } else { y };
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02}.{:03}Z", ts % 1000)
+    format!(
+        "{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02}.{:03}Z",
+        ts % 1000
+    )
 }
 
-fn mirror(dir: &PathBuf, e: &Entry) {
-    let name = if e.source == "gateway" { "access.log" } else { "rustamp.log" };
+fn mirror(dir: &std::path::Path, e: &Entry) {
+    let name = if e.source == "gateway" {
+        "access.log"
+    } else {
+        "rustamp.log"
+    };
     let path = dir.join(name);
-    if std::fs::metadata(&path).map(|m| m.len() > ROTATE_AT).unwrap_or(false) {
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > ROTATE_AT)
+        .unwrap_or(false)
+    {
         let _ = std::fs::rename(&path, dir.join(format!("{name}.1")));
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let site = if e.site.is_empty() { String::new() } else { format!(" [{}]", e.site) };
-        let _ = writeln!(f, "{} {:<5} {}{} {}", stamp(e.ts), e.level.to_ascii_uppercase(), e.source, site, e.msg.replace('\n', "\n    "));
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let site = if e.site.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", e.site)
+        };
+        let _ = writeln!(
+            f,
+            "{} {:<5} {}{} {}",
+            stamp(e.ts),
+            e.level.to_ascii_uppercase(),
+            e.source,
+            site,
+            e.msg.replace('\n', "\n    ")
+        );
     }
 }
 
@@ -100,7 +135,14 @@ pub fn push(level: &'static str, source: &'static str, site: &str, msg: &str) {
         return;
     }
     let mut s = store().lock().unwrap();
-    let e = Entry { id: s.next, ts: now_ms(), level, source, site: site.to_ascii_lowercase(), msg };
+    let e = Entry {
+        id: s.next,
+        ts: now_ms(),
+        level,
+        source,
+        site: site.to_ascii_lowercase(),
+        msg,
+    };
     s.next += 1;
     if let Some(dir) = s.dir.clone() {
         mirror(&dir, &e);
@@ -150,7 +192,12 @@ pub fn since(f: &Filter) -> (Vec<Entry>, u64) {
         .iter()
         .rev()
         .take_while(|e| e.id > f.after)
-        .filter(|e| (f.source.is_empty() || e.source == f.source) && (f.site.is_empty() || e.site == f.site) && rank(e.level) >= min && (q.is_empty() || e.msg.to_lowercase().contains(&q) || e.site.contains(&q)))
+        .filter(|e| {
+            (f.source.is_empty() || e.source == f.source)
+                && (f.site.is_empty() || e.site == f.site)
+                && rank(e.level) >= min
+                && (q.is_empty() || e.msg.to_lowercase().contains(&q) || e.site.contains(&q))
+        })
         .take(f.limit.max(1))
         .cloned()
         .collect();
@@ -169,18 +216,57 @@ mod tests {
     #[test]
     fn filters_and_ids() {
         clear();
-        let base = since(&Filter { after: 0, source: "", site: "", level: "info", q: "", limit: 10 }).1;
+        let base = since(&Filter {
+            after: 0,
+            source: "",
+            site: "",
+            level: "info",
+            q: "",
+            limit: 10,
+        })
+        .1;
         info("gateway", "A.local", "GET / 200");
         warn("php", "a.local", "Notice: x");
         error("system", "", "boom");
-        let all = since(&Filter { after: base, source: "", site: "", level: "info", q: "", limit: 10 }).0;
+        let all = since(&Filter {
+            after: base,
+            source: "",
+            site: "",
+            level: "info",
+            q: "",
+            limit: 10,
+        })
+        .0;
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].site, "a.local");
-        let only = since(&Filter { after: base, source: "", site: "", level: "warn", q: "", limit: 10 }).0;
+        let only = since(&Filter {
+            after: base,
+            source: "",
+            site: "",
+            level: "warn",
+            q: "",
+            limit: 10,
+        })
+        .0;
         assert_eq!(only.len(), 2);
-        let q = since(&Filter { after: base, source: "php", site: "a.local", level: "info", q: "NOTICE", limit: 10 }).0;
+        let q = since(&Filter {
+            after: base,
+            source: "php",
+            site: "a.local",
+            level: "info",
+            q: "NOTICE",
+            limit: 10,
+        })
+        .0;
         assert_eq!(q.len(), 1);
-        let (none, last) = since(&Filter { after: base + 3, source: "", site: "", level: "info", q: "", limit: 10 });
+        let (none, last) = since(&Filter {
+            after: base + 3,
+            source: "",
+            site: "",
+            level: "info",
+            q: "",
+            limit: 10,
+        });
         assert!(none.is_empty() && last == base + 3);
         assert_eq!(stamp(0), "1970-01-01 00:00:00.000Z");
         assert!(clip(&"é".repeat(5000)).len() < 4100);

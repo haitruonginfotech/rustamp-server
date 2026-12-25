@@ -43,7 +43,10 @@ pub fn job_id(domain: &str) -> String {
 
 /// Letters, digits and a few separators only: these values end up inside a PHP file and a command line.
 pub fn clean_ident(s: &str, max: usize) -> bool {
-    !s.is_empty() && s.len() <= max && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    !s.is_empty()
+        && s.len() <= max
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 fn php_exe(dir: &Path) -> Option<PathBuf> {
@@ -57,15 +60,22 @@ pub fn folder_ready(root: &Path) -> Result<(), String> {
     if root.join("wp-config.php").exists() || root.join("wp-settings.php").exists() {
         return Err("WordPress is already in this folder".into());
     }
-    for e in std::fs::read_dir(root).map_err(|e| e.to_string())?.flatten() {
+    for e in std::fs::read_dir(root)
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
         let n = e.file_name().to_string_lossy().into_owned();
         if n == "index.php" {
             let t = std::fs::read_to_string(e.path()).unwrap_or_default();
             if !t.contains("is running on RUSTAMP Server") {
-                return Err("the folder already has an index.php of your own; use an empty site".into());
+                return Err(
+                    "the folder already has an index.php of your own; use an empty site".into(),
+                );
             }
         } else if n != ".downloads" {
-            return Err(format!("the folder is not empty ({n}); WordPress needs an empty site"));
+            return Err(format!(
+                "the folder is not empty ({n}); WordPress needs an empty site"
+            ));
         }
     }
     Ok(())
@@ -82,7 +92,17 @@ pub async fn install(jobs: Arc<Jobs>, o: Opts) {
         if matches!(g.get(&id), Some(j) if !matches!(j.state, "done" | "error")) {
             return;
         }
-        g.insert(id.clone(), Job { id: id.clone(), version: "WordPress".into(), state: "downloading", received: 0, total: 0, error: None });
+        g.insert(
+            id.clone(),
+            Job {
+                id: id.clone(),
+                version: "WordPress".into(),
+                state: "downloading",
+                received: 0,
+                total: 0,
+                error: None,
+            },
+        );
     }
     let res = run(&jobs, &id, &o).await;
     let _ = std::fs::remove_dir_all(&o.tmp);
@@ -98,23 +118,43 @@ pub async fn install(jobs: Arc<Jobs>, o: Opts) {
 
 async fn run(jobs: &Jobs, id: &str, o: &Opts) -> Result<(), String> {
     use sha1::{Digest, Sha1};
-    let php = php_exe(&o.php_dir).ok_or_else(|| format!("php CLI not found in {}", o.php_dir.display()))?;
+    let php = php_exe(&o.php_dir)
+        .ok_or_else(|| format!("php CLI not found in {}", o.php_dir.display()))?;
     folder_ready(&o.root)?;
     let dl = o.tmp.clone();
     std::fs::create_dir_all(&dl).map_err(|e| e.to_string())?;
     let zip = dl.join("wordpress-latest.zip");
-    let ok = phpman::curl().args(["-fsSL", "--max-time", "600", "-o"]).arg(&zip).arg(ZIP_URL).status().await.map_err(|e| format!("cannot run curl: {e}"))?;
+    let ok = phpman::curl()
+        .args(["-fsSL", "--max-time", "600", "-o"])
+        .arg(&zip)
+        .arg(ZIP_URL)
+        .status()
+        .await
+        .map_err(|e| format!("cannot run curl: {e}"))?;
     if !ok.success() {
         return Err("download from wordpress.org failed".into());
     }
     step(jobs, id, "verifying");
-    let want = phpman::curl().args(["-fsSL", "--max-time", "30", SHA1_URL]).output().await.map_err(|e| e.to_string())?;
-    let want = String::from_utf8_lossy(&want.stdout).trim().to_ascii_lowercase();
+    let want = phpman::curl()
+        .args(["-fsSL", "--max-time", "30", SHA1_URL])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    let want = String::from_utf8_lossy(&want.stdout)
+        .trim()
+        .to_ascii_lowercase();
     let bytes = std::fs::read(&zip).map_err(|e| e.to_string())?;
-    let got: String = Sha1::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let got: String = Sha1::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if want.len() != 40 || got != want {
         let _ = std::fs::remove_file(&zip);
-        return Err("the WordPress download does not match its published SHA-1".into());
+        return Err(rustamp_core::diag::diag(
+            "The WordPress download was rejected",
+            "it does not match its published SHA-1",
+            "try again; if it repeats, the connection may be altering the file (proxy or antivirus)",
+        ));
     }
     step(jobs, id, "extracting");
     let stage = dl.join("wp-stage");
@@ -137,16 +177,31 @@ async fn run(jobs: &Jobs, id: &str, o: &Opts) -> Result<(), String> {
     let script = o.root.join(".rustamp-install.php");
     std::fs::write(&script, install_script(o)).map_err(|e| e.to_string())?;
     let mut c = Command::new(php);
-    c.arg(&script).current_dir(&o.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    c.arg(&script)
+        .current_dir(&o.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
-    let out = tokio::time::timeout(Duration::from_secs(180), c.output()).await.map_err(|_| "the WordPress install timed out".to_string())?.map_err(|e| e.to_string())?;
+    let out = tokio::time::timeout(Duration::from_secs(180), c.output())
+        .await
+        .map_err(|_| "the WordPress install timed out".to_string())?
+        .map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&script);
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     if !out.status.success() || !text.contains("RUSTAMP-WP-OK") {
         let t = text.trim();
         let n = t.chars().count();
-        return Err(format!("WordPress install failed: {}", t.chars().skip(n.saturating_sub(400)).collect::<String>()));
+        return Err(format!(
+            "WordPress install failed: {}",
+            t.chars().skip(n.saturating_sub(400)).collect::<String>()
+        ));
     }
     Ok(())
 }
@@ -190,12 +245,27 @@ pub fn random_table_prefix() -> String {
     let mut b = [0u8; 4];
     let _ = getrandom::fill(&mut b);
     let n = 2 + (b[0] % 2) as usize;
-    let letters: String = b[1..1 + n].iter().map(|x| (b'a' + x % 26) as char).collect();
+    let letters: String = b[1..1 + n]
+        .iter()
+        .map(|x| (b'a' + x % 26) as char)
+        .collect();
     format!("{letters}_")
 }
 
 fn wp_config(o: &Opts) -> String {
-    let keys: String = ["AUTH_KEY", "SECURE_AUTH_KEY", "LOGGED_IN_KEY", "NONCE_KEY", "AUTH_SALT", "SECURE_AUTH_SALT", "LOGGED_IN_SALT", "NONCE_SALT"].iter().map(|k| format!("define('{k}', '{}');\n", salt())).collect();
+    let keys: String = [
+        "AUTH_KEY",
+        "SECURE_AUTH_KEY",
+        "LOGGED_IN_KEY",
+        "NONCE_KEY",
+        "AUTH_SALT",
+        "SECURE_AUTH_SALT",
+        "LOGGED_IN_SALT",
+        "NONCE_SALT",
+    ]
+    .iter()
+    .map(|k| format!("define('{k}', '{}');\n", salt()))
+    .collect();
     format!(
         "<?php\n// Written by RUSTAMP Server.\ndefine('DB_NAME', {});\ndefine('DB_USER', {});\ndefine('DB_PASSWORD', {});\ndefine('DB_HOST', {});\ndefine('DB_CHARSET', 'utf8mb4');\ndefine('DB_COLLATE', '');\n{keys}$table_prefix = {};\ndefine('WP_DEBUG', false);\ndefine('WP_HOME', {});\ndefine('WP_SITEURL', {});\nif (!defined('ABSPATH')) {{ define('ABSPATH', __DIR__ . '/'); }}\nrequire_once ABSPATH . 'wp-settings.php';\n",
         php_str(&o.db_name),
@@ -222,7 +292,9 @@ fn install_script(o: &Opts) -> String {
 /// Points a wp-config.php that RUSTAMP wrote at a new database account. Files you edited yourself (no RUSTAMP marker) are left alone.
 pub fn update_wp_config(root: &Path, user: &str, pass: &str, port: u16) -> bool {
     let f = root.join("wp-config.php");
-    let Ok(t) = std::fs::read_to_string(&f) else { return false };
+    let Ok(t) = std::fs::read_to_string(&f) else {
+        return false;
+    };
     if !t.contains("// Written by RUSTAMP Server.") {
         return false;
     }
@@ -233,7 +305,10 @@ pub fn update_wp_config(root: &Path, user: &str, pass: &str, port: u16) -> bool 
             let l2 = if l.starts_with("define('DB_USER',") {
                 format!("define('DB_USER', {});", php_str(user))
             } else if l.starts_with("define('DB_HOST',") {
-                format!("define('DB_HOST', {});", php_str(&format!("127.0.0.1:{port}")))
+                format!(
+                    "define('DB_HOST', {});",
+                    php_str(&format!("127.0.0.1:{port}"))
+                )
             } else if l.starts_with("define('DB_PASSWORD',") {
                 format!("define('DB_PASSWORD', {});", php_str(pass))
             } else {
@@ -258,7 +333,8 @@ pub fn table_prefix(root: &Path) -> Option<String> {
     let rest = rest.trim_start().strip_prefix('=')?.trim_start();
     let q = rest.chars().next().filter(|c| *c == '\'' || *c == '"')?;
     let v = rest[1..].split(q).next()?;
-    (!v.is_empty() && v.len() <= 40 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| v.to_string())
+    (!v.is_empty() && v.len() <= 40 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| v.to_string())
 }
 
 /// SQL that lists a WordPress site's administrators (id, login, email).
@@ -273,7 +349,11 @@ pub fn parse_admins(out: &str) -> Vec<(u64, String, String)> {
     out.lines()
         .filter_map(|l| {
             let mut c = l.split('\t');
-            Some((c.next()?.trim().parse().ok()?, c.next()?.to_string(), c.next().unwrap_or("").to_string()))
+            Some((
+                c.next()?.trim().parse().ok()?,
+                c.next()?.to_string(),
+                c.next().unwrap_or("").to_string(),
+            ))
         })
         .collect()
 }
@@ -311,24 +391,45 @@ pub fn write_login_page(root: &Path, user_id: u64) -> Result<String, String> {
     if !root.join("wp-load.php").is_file() {
         return Err("this folder has no wp-load.php: it is not a WordPress site".into());
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     // Tidy up: expired pages nobody opened, and the helper plugin an earlier RUSTAMP version put in wp-content.
     if let Ok(rd) = std::fs::read_dir(root) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() > 300).unwrap_or(false);
-            if (n.starts_with("wp-auto-login-") || n.starts_with("rustamp-login-")) && n.ends_with(".php") && old {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs() > 300)
+                .unwrap_or(false);
+            if (n.starts_with("wp-auto-login-") || n.starts_with("rustamp-login-"))
+                && n.ends_with(".php")
+                && old
+            {
                 let _ = std::fs::remove_file(e.path());
             }
         }
     }
-    let _ = std::fs::remove_file(root.join("wp-content").join("mu-plugins").join("rustamp-login.php"));
-    let _ = std::fs::remove_dir_all(root.join("wp-content").join("mu-plugins").join("rustamp-login"));
+    let _ = std::fs::remove_file(
+        root.join("wp-content")
+            .join("mu-plugins")
+            .join("rustamp-login.php"),
+    );
+    let _ = std::fs::remove_dir_all(
+        root.join("wp-content")
+            .join("mu-plugins")
+            .join("rustamp-login"),
+    );
     let mut b = [0u8; 24];
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
     let name = format!("wp-auto-login-{token}.php");
-    std::fs::write(root.join(&name), login_script(user_id, now + 60)).map_err(|e| format!("cannot write {name} in the site folder: {e}"))?;
+    std::fs::write(root.join(&name), login_script(user_id, now + 60))
+        .map_err(|e| format!("cannot write {name} in the site folder: {e}"))?;
     Ok(name)
 }
 
@@ -337,12 +438,21 @@ mod tests {
     use super::*;
     #[test]
     fn idents_and_folders() {
-        assert!(clean_ident("admin_1", 60) && !clean_ident("a b", 60) && !clean_ident("", 60) && !clean_ident("x'y", 60));
+        assert!(
+            clean_ident("admin_1", 60)
+                && !clean_ident("a b", 60)
+                && !clean_ident("", 60)
+                && !clean_ident("x'y", 60)
+        );
         let d = std::env::temp_dir().join(format!("wpf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         assert!(folder_ready(&d).is_ok());
-        std::fs::write(d.join("index.php"), "<?php echo 'x is running on RUSTAMP Server.';").unwrap();
+        std::fs::write(
+            d.join("index.php"),
+            "<?php echo 'x is running on RUSTAMP Server.';",
+        )
+        .unwrap();
         assert!(folder_ready(&d).is_ok());
         std::fs::write(d.join("index.php"), "<?php mine").unwrap();
         assert!(folder_ready(&d).is_err());
@@ -350,7 +460,12 @@ mod tests {
         std::fs::write(d.join("wp-config.php"), "<?php\n// Written by RUSTAMP Server.\ndefine('DB_NAME', 'x');\ndefine('DB_USER', 'root');\ndefine('DB_PASSWORD', '');\ndefine('DB_HOST', '127.0.0.1:3307');\n").unwrap();
         assert!(update_wp_config(&d, "bob", "p'w", 3306));
         let t = std::fs::read_to_string(d.join("wp-config.php")).unwrap();
-        assert!(t.contains("define('DB_USER', 'bob');") && t.contains("define('DB_PASSWORD', 'p\\'w');") && t.contains("DB_NAME', 'x'") && t.contains("DB_HOST', '127.0.0.1:3306'"));
+        assert!(
+            t.contains("define('DB_USER', 'bob');")
+                && t.contains("define('DB_PASSWORD', 'p\\'w');")
+                && t.contains("DB_NAME', 'x'")
+                && t.contains("DB_HOST', '127.0.0.1:3306'")
+        );
         std::fs::write(d.join("wp-config.php"), "<?php define('DB_USER', 'root');").unwrap();
         assert!(!update_wp_config(&d, "bob", "x", 3306));
     }
@@ -363,7 +478,10 @@ mod prefix_tests {
         for _ in 0..200 {
             let p = super::random_table_prefix();
             let l = p.strip_suffix('_').unwrap();
-            assert!((2..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_lowercase()), "{p}");
+            assert!(
+                (2..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_lowercase()),
+                "{p}"
+            );
         }
     }
 
@@ -376,10 +494,23 @@ mod prefix_tests {
         assert!(super::write_login_page(&d, 7).is_err(), "needs wp-load.php");
         std::fs::write(d.join("wp-load.php"), "<?php").unwrap();
         let n = super::write_login_page(&d, 7).unwrap();
-        assert!(n.starts_with("wp-auto-login-") && n.ends_with(".php") && n.len() == 14 + 48 + 4, "{n}");
+        assert!(
+            n.starts_with("wp-auto-login-") && n.ends_with(".php") && n.len() == 14 + 48 + 4,
+            "{n}"
+        );
         let f = std::fs::read_to_string(d.join(&n)).unwrap();
-        assert!(f.contains("$rustamp_uid = 7;") && f.contains("wp_set_auth_cookie") && f.contains("unlink"));
-        assert_eq!(super::parse_admins("1\tadmin\ta@b.c\n4\tbob\t\n"), vec![(1, "admin".into(), "a@b.c".into()), (4, "bob".into(), "".into())]);
+        assert!(
+            f.contains("$rustamp_uid = 7;")
+                && f.contains("wp_set_auth_cookie")
+                && f.contains("unlink")
+        );
+        assert_eq!(
+            super::parse_admins("1\tadmin\ta@b.c\n4\tbob\t\n"),
+            vec![
+                (1, "admin".into(), "a@b.c".into()),
+                (4, "bob".into(), "".into())
+            ]
+        );
         assert!(super::admins_sql("wp_x", "kx_").contains("`wp_x`.`kx_usermeta`"));
         let _ = std::fs::remove_dir_all(&d);
     }

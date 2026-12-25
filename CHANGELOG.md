@@ -5,6 +5,15 @@ All notable changes to RUSTAMP Server will be documented in this file.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.15] - 2026-12-25
+
+### Changed
+- Whole code base is `cargo fmt`-clean and has 0 clippy warnings. CI now enforces rustfmt; clippy (`-D warnings`) runs report-only until it has been green on Windows.
+- Download, checksum, timeout and TLS-handshake errors for Composer, OpenCart, WordPress and SMTP use the problem / cause / fix shape.
+
+### Docs
+- README: new Install section, the static "CI: not configured" badge removed (the live CI badge stays).
+
 ## [0.3.14] - 2026-12-25
 
 ### Changed

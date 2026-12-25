@@ -9,21 +9,29 @@ use serde_json::{Map, Value, json};
 
 const NAME: &str = "rustamp";
 const TOOLS: [(&str, &str); 9] = [
-    ("list_connections", "Databases it can use: this computer and saved remote ones"),
+    (
+        "list_connections",
+        "Databases it can use: this computer and saved remote ones",
+    ),
     ("list_sites", "Websites served by RUSTAMP Server"),
     ("list_databases", "Databases with table count and size"),
     ("list_tables", "Tables of a database"),
     ("describe_table", "Columns, indexes and keys of a table"),
     ("find_in_schema", "Find tables or columns by name"),
     ("query", "Run a small read query with capped output"),
-    ("import_sql", "Import a .sql file without reading it (needs changes allowed)"),
+    (
+        "import_sql",
+        "Import a .sql file without reading it (needs changes allowed)",
+    ),
     ("site_logs", "Recent logs of the apps and websites"),
 ];
 
 // ---------- Claude Desktop ----------
 
 fn env(k: &str) -> Option<PathBuf> {
-    std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(k)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Every claude_desktop_config.json that exists (classic install and the Store/MSIX one); the default place when none does.
@@ -36,12 +44,18 @@ pub fn desktop_configs() -> Vec<PathBuf> {
         if let Some(a) = env("APPDATA") {
             all.push(a.join("Claude").join("claude_desktop_config.json"));
         }
-        if let Some(l) = env("LOCALAPPDATA") {
-            if let Ok(rd) = std::fs::read_dir(l.join("Packages")) {
-                for e in rd.flatten() {
-                    if e.file_name().to_string_lossy().starts_with("Claude_") {
-                        all.push(e.path().join("LocalCache").join("Roaming").join("Claude").join("claude_desktop_config.json"));
-                    }
+        if let Some(l) = env("LOCALAPPDATA")
+            && let Ok(rd) = std::fs::read_dir(l.join("Packages"))
+        {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with("Claude_") {
+                    all.push(
+                        e.path()
+                            .join("LocalCache")
+                            .join("Roaming")
+                            .join("Claude")
+                            .join("claude_desktop_config.json"),
+                    );
                 }
             }
         }
@@ -49,8 +63,16 @@ pub fn desktop_configs() -> Vec<PathBuf> {
         all.push(h.join("Library/Application Support/Claude/claude_desktop_config.json"));
         all.push(h.join(".config/Claude/claude_desktop_config.json"));
     }
-    let existing: Vec<PathBuf> = all.iter().filter(|p| p.is_file() || p.parent().is_some_and(|d| d.is_dir())).cloned().collect();
-    if existing.is_empty() { all.into_iter().take(1).collect() } else { existing }
+    let existing: Vec<PathBuf> = all
+        .iter()
+        .filter(|p| p.is_file() || p.parent().is_some_and(|d| d.is_dir()))
+        .cloned()
+        .collect();
+    if existing.is_empty() {
+        all.into_iter().take(1).collect()
+    } else {
+        existing
+    }
 }
 
 fn parse(text: &str) -> Result<Map<String, Value>, String> {
@@ -60,7 +82,9 @@ fn parse(text: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(m)) => Ok(m),
         Ok(_) => Err("the config file is not a JSON object".into()),
-        Err(e) => Err(format!("the config file is not valid JSON ({e}); nothing was changed")),
+        Err(e) => Err(format!(
+            "the config file is not valid JSON ({e}); nothing was changed"
+        )),
     }
 }
 
@@ -68,7 +92,9 @@ fn parse(text: &str) -> Result<Map<String, Value>, String> {
 pub fn merged(text: &str, command: &str) -> Result<String, String> {
     let mut root = parse(text)?;
     let servers = root.entry("mcpServers").or_insert_with(|| json!({}));
-    let Some(servers) = servers.as_object_mut() else { return Err("mcpServers is not an object".into()) };
+    let Some(servers) = servers.as_object_mut() else {
+        return Err("mcpServers is not an object".into());
+    };
     servers.insert(NAME.into(), json!({ "command": command, "args": ["mcp"] }));
     serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())
 }
@@ -83,9 +109,14 @@ pub fn without(text: &str) -> Result<String, String> {
 
 /// (installed, points at this copy of the CLI)
 fn entry_state(text: &str, command: &str) -> (bool, bool) {
-    let Ok(root) = parse(text) else { return (false, false) };
+    let Ok(root) = parse(text) else {
+        return (false, false);
+    };
     match root.get("mcpServers").and_then(|s| s.get(NAME)) {
-        Some(e) => (true, e.get("command").and_then(Value::as_str) == Some(command)),
+        Some(e) => (
+            true,
+            e.get("command").and_then(Value::as_str) == Some(command),
+        ),
         None => (false, false),
     }
 }
@@ -95,8 +126,16 @@ fn write_with_backup(path: &Path, new: &str) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     if path.is_file() {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let bak = path.with_file_name(format!("{}.rustamp-backup-{stamp}", path.file_name().and_then(|n| n.to_str()).unwrap_or("config")));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let bak = path.with_file_name(format!(
+            "{}.rustamp-backup-{stamp}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("config")
+        ));
         std::fs::copy(path, &bak).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
     }
     std::fs::write(path, new).map_err(|e| format!("{}: {e}", path.display()))
@@ -123,7 +162,11 @@ pub fn desktop_apply(cli: &Path, remove: bool) -> Result<Vec<String>, String> {
         if remove && !p.is_file() {
             continue;
         }
-        let new = if remove { without(&text)? } else { merged(&text, &cmd)? };
+        let new = if remove {
+            without(&text)?
+        } else {
+            merged(&text, &cmd)?
+        };
         write_with_backup(&p, &new)?;
         done.push(p.display().to_string());
     }
@@ -145,17 +188,35 @@ async fn claude(args: &[&str]) -> Result<(bool, String), String> {
     } else {
         tokio::process::Command::new("claude")
     };
-    c.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let out = tokio::time::timeout(std::time::Duration::from_secs(30), c.output()).await.map_err(|_| "claude did not answer in 30 seconds".to_string())?.map_err(|e| format!("cannot run claude: {e}"))?;
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(30), c.output())
+        .await
+        .map_err(|_| "claude did not answer in 30 seconds".to_string())?
+        .map_err(|e| format!("cannot run claude: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     Ok((out.status.success(), text.trim().to_string()))
 }
 
 pub async fn code_status(cli: &Path) -> Value {
     match claude(&["mcp", "get", NAME]).await {
-        Ok((true, text)) => json!({ "available": true, "installed": true, "current": text.contains(&*cli.to_string_lossy()) }),
-        Ok((false, text)) if text.to_lowercase().contains("no mcp server") || text.to_lowercase().contains("not found") => json!({ "available": true, "installed": false, "current": false }),
-        Ok((false, text)) => json!({ "available": true, "installed": false, "current": false, "note": text }),
+        Ok((true, text)) => {
+            json!({ "available": true, "installed": true, "current": text.contains(&*cli.to_string_lossy()) })
+        }
+        Ok((false, text))
+            if text.to_lowercase().contains("no mcp server")
+                || text.to_lowercase().contains("not found") =>
+        {
+            json!({ "available": true, "installed": false, "current": false })
+        }
+        Ok((false, text)) => {
+            json!({ "available": true, "installed": false, "current": false, "note": text })
+        }
         Err(e) => json!({ "available": false, "installed": false, "current": false, "note": e }),
     }
 }
@@ -165,7 +226,17 @@ pub async fn code_apply(cli: &Path, remove: bool) -> Result<(), String> {
     if remove {
         return Ok(());
     }
-    let (ok, text) = claude(&["mcp", "add", "--scope", "user", NAME, "--", &cli.to_string_lossy(), "mcp"]).await?;
+    let (ok, text) = claude(&[
+        "mcp",
+        "add",
+        "--scope",
+        "user",
+        NAME,
+        "--",
+        &cli.to_string_lossy(),
+        "mcp",
+    ])
+    .await?;
     if ok { Ok(()) } else { Err(text) }
 }
 
@@ -176,11 +247,17 @@ fn crc32(data: &[u8]) -> u32 {
     for (i, t) in table.iter_mut().enumerate() {
         let mut c = i as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *t = c;
     }
-    !data.iter().fold(!0u32, |c, &b| table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+    !data.iter().fold(!0u32, |c, &b| {
+        table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8)
+    })
 }
 
 /// A zip with stored (uncompressed) entries: enough for a bundle and needs no extra crate.
@@ -192,7 +269,11 @@ fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
         let (n, sz) = (name.as_bytes(), data.len() as u32);
         // fixed DOS date 1980-01-01 so the same input always makes the same file
         let head = |v: &mut Vec<u8>, central: bool| {
-            v.extend(if central { [0x50, 0x4b, 0x01, 0x02] } else { [0x50, 0x4b, 0x03, 0x04] });
+            v.extend(if central {
+                [0x50, 0x4b, 0x01, 0x02]
+            } else {
+                [0x50, 0x4b, 0x03, 0x04]
+            });
             if central {
                 v.extend(20u16.to_le_bytes()); // made by
             }
@@ -249,7 +330,10 @@ pub fn manifest(exe_name: &str) -> Value {
 /// Builds <data>/mcp/rustamp.mcpb from the CLI next to the daemon.
 pub fn build_bundle(cli: &Path, dir: &Path) -> Result<(PathBuf, usize), String> {
     let exe = std::fs::read(cli).map_err(|e| format!("cannot read {}: {e}", cli.display()))?;
-    let name = cli.file_name().and_then(|n| n.to_str()).unwrap_or("rustamp.exe");
+    let name = cli
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("rustamp.exe");
     let man = serde_json::to_vec_pretty(&manifest(name)).map_err(|e| e.to_string())?;
     let bytes = zip(&[("manifest.json", &man), (&format!("server/{name}"), &exe)]);
     let out = dir.join("mcp");
@@ -261,7 +345,11 @@ pub fn build_bundle(cli: &Path, dir: &Path) -> Result<(PathBuf, usize), String> 
 
 /// Opens a file with its default app (Claude Desktop handles .mcpb).
 pub fn open_file(p: &Path) -> Result<(), String> {
-    let r = if cfg!(windows) { std::process::Command::new("explorer").arg(p).spawn() } else { std::process::Command::new("xdg-open").arg(p).spawn() };
+    let r = if cfg!(windows) {
+        std::process::Command::new("explorer").arg(p).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(p).spawn()
+    };
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -297,7 +385,10 @@ mod tests {
         assert_eq!(&z[..4], b"PK\x03\x04");
         assert_eq!(&z[z.len() - 22..z.len() - 18], b"PK\x05\x06");
         let m = manifest("rustamp.exe");
-        assert_eq!(m["server"]["mcp_config"]["command"], "${__dirname}/server/rustamp.exe");
+        assert_eq!(
+            m["server"]["mcp_config"]["command"],
+            "${__dirname}/server/rustamp.exe"
+        );
     }
 
     #[test]
@@ -312,8 +403,16 @@ mod tests {
         assert_eq!(desktop_status(&cli)["installed"], false);
         desktop_apply(&cli, false).unwrap();
         let st = desktop_status(&cli);
-        assert_eq!((st["installed"].clone(), st["current"].clone()), (json!(true), json!(true)));
-        assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("rustamp-backup")));
+        assert_eq!(
+            (st["installed"].clone(), st["current"].clone()),
+            (json!(true), json!(true))
+        );
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().contains("rustamp-backup"))
+        );
         desktop_apply(&cli, true).unwrap();
         assert_eq!(desktop_status(&cli)["installed"], false);
         assert!(std::fs::read_to_string(&cfg).unwrap().contains("keep"));

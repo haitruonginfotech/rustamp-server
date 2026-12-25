@@ -13,10 +13,16 @@ use serde_json::Value;
 pub const API_LEVEL: u64 = 13;
 
 /// Call the daemon whose data directory is `dir`. Returns the JSON body on 2xx, else the API error text.
-pub fn call_with(dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+pub fn call_with(
+    dir: &Path,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
     let cfg = crate::load(dir).map_err(|e| e.to_string())?;
-    let token = std::fs::read_to_string(dir.join("control.token"))
-        .map_err(|_| "rustampd has not run yet (no control.token). Start rustampd first.".to_string())?;
+    let token = std::fs::read_to_string(dir.join("control.token")).map_err(|_| {
+        "rustampd has not run yet (no control.token). Start rustampd first.".to_string()
+    })?;
     let port = cfg.control_port;
     let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2))
         .map_err(|e| format!("cannot reach rustampd on 127.0.0.1:{port} ({e}). Is it running?"))?;
@@ -31,12 +37,19 @@ pub fn call_with(dir: &Path, method: &str, path: &str, body: Option<Value>) -> R
     let mut raw = String::new();
     s.read_to_string(&mut raw).map_err(|e| e.to_string())?;
     let (head, payload) = raw.split_once("\r\n\r\n").ok_or("malformed response")?;
-    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
     let v: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
     if (200..300).contains(&status) {
         Ok(v)
     } else {
-        Err(v["error"].as_str().map(String::from).unwrap_or(format!("HTTP {status}")))
+        Err(v["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or(format!("HTTP {status}")))
     }
 }
 

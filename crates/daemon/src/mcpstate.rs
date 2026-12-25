@@ -11,7 +11,17 @@ use serde_json::{Value, json};
 type Reply = Result<Value, (StatusCode, String)>;
 
 /// Every tool `rustamp mcp` offers. Only these names can be switched.
-pub const TOOLS: &[&str] = &["list_connections", "list_sites", "list_databases", "list_tables", "describe_table", "find_in_schema", "query", "import_sql", "site_logs"];
+pub const TOOLS: &[&str] = &[
+    "list_connections",
+    "list_sites",
+    "list_databases",
+    "list_tables",
+    "describe_table",
+    "find_in_schema",
+    "query",
+    "import_sql",
+    "site_logs",
+];
 
 const MAX_ACTIVITY: usize = 500;
 /// A running `rustamp mcp` pings every 30 s; two missed pings and the app counts as gone.
@@ -59,7 +69,10 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn file() -> PathBuf {
@@ -68,7 +81,16 @@ fn file() -> PathBuf {
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let s = g.get_or_insert_with(|| if cfg!(test) { State::default() } else { std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() });
+    let s = g.get_or_insert_with(|| {
+        if cfg!(test) {
+            State::default()
+        } else {
+            std::fs::read_to_string(file())
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default()
+        }
+    });
     f(s)
 }
 
@@ -83,14 +105,22 @@ fn save(s: &State) {
 }
 
 fn slug(name: &str) -> String {
-    let s: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let s: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect();
     let s = s.trim_matches('-').to_string();
     if s.is_empty() { "unknown".into() } else { s }
 }
 
 fn clip(s: &str, n: usize) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= n { one } else { format!("{}…", one.chars().take(n).collect::<String>()) }
+    if one.chars().count() <= n {
+        one
+    } else {
+        format!("{}…", one.chars().take(n).collect::<String>())
+    }
 }
 
 fn bad(m: &str) -> (StatusCode, String) {
@@ -98,7 +128,9 @@ fn bad(m: &str) -> (StatusCode, String) {
 }
 
 pub fn tools() -> Value {
-    with(|s| json!({ "tools": TOOLS.iter().map(|t| json!({ "name": t, "enabled": !s.disabled.iter().any(|d| d == t) })).collect::<Vec<_>>(), "disabled": s.disabled }))
+    with(
+        |s| json!({ "tools": TOOLS.iter().map(|t| json!({ "name": t, "enabled": !s.disabled.iter().any(|d| d == t) })).collect::<Vec<_>>(), "disabled": s.disabled }),
+    )
 }
 
 pub fn set_tool(b: &Value) -> Reply {
@@ -131,7 +163,15 @@ pub fn hello(b: &Value) -> Value {
                 c.signed_out
             }
             None => {
-                s.clients.push(Client { id: id.clone(), name, version: clip(b["version"].as_str().unwrap_or(""), 30), user: clip(b["user"].as_str().unwrap_or(""), 60), registered: now, last_seen: now, ..Default::default() });
+                s.clients.push(Client {
+                    id: id.clone(),
+                    name,
+                    version: clip(b["version"].as_str().unwrap_or(""), 30),
+                    user: clip(b["user"].as_str().unwrap_or(""), 60),
+                    registered: now,
+                    last_seen: now,
+                    ..Default::default()
+                });
                 false
             }
         };
@@ -164,7 +204,15 @@ pub fn record(b: &Value) -> Value {
             c.last_seen = now;
             c.calls += 1;
         }
-        s.activity.push(Entry { ts: now, client: name, tool: clip(b["tool"].as_str().unwrap_or(""), 40), ok: b["ok"].as_bool().unwrap_or(false), ms: b["ms"].as_u64().unwrap_or(0), detail: clip(b["detail"].as_str().unwrap_or(""), 160), error: clip(b["error"].as_str().unwrap_or(""), 200) });
+        s.activity.push(Entry {
+            ts: now,
+            client: name,
+            tool: clip(b["tool"].as_str().unwrap_or(""), 40),
+            ok: b["ok"].as_bool().unwrap_or(false),
+            ms: b["ms"].as_u64().unwrap_or(0),
+            detail: clip(b["detail"].as_str().unwrap_or(""), 160),
+            error: clip(b["error"].as_str().unwrap_or(""), 200),
+        });
         let n = s.activity.len();
         if n > MAX_ACTIVITY {
             s.activity.drain(..n - MAX_ACTIVITY);
@@ -191,7 +239,9 @@ pub fn clients(write: bool) -> Value {
 /// `signout` / `allow` / `remove` for one app.
 pub fn client_action(id: &str, action: &str) -> Reply {
     with(|s| {
-        let Some(i) = s.clients.iter().position(|c| c.id == id) else { return Err((StatusCode::NOT_FOUND, "no such app".into())) };
+        let Some(i) = s.clients.iter().position(|c| c.id == id) else {
+            return Err((StatusCode::NOT_FOUND, "no such app".into()));
+        };
         match action {
             "signout" => s.clients[i].signed_out = true,
             "allow" => s.clients[i].signed_out = false,
@@ -207,7 +257,17 @@ pub fn client_action(id: &str, action: &str) -> Reply {
 
 pub fn activity(limit: usize, client: &str, tool: &str, only_errors: bool) -> Value {
     with(|s| {
-        let rows: Vec<&Entry> = s.activity.iter().rev().filter(|e| (client.is_empty() || e.client == client) && (tool.is_empty() || e.tool == tool) && (!only_errors || !e.ok)).take(limit.clamp(1, MAX_ACTIVITY)).collect();
+        let rows: Vec<&Entry> = s
+            .activity
+            .iter()
+            .rev()
+            .filter(|e| {
+                (client.is_empty() || e.client == client)
+                    && (tool.is_empty() || e.tool == tool)
+                    && (!only_errors || !e.ok)
+            })
+            .take(limit.clamp(1, MAX_ACTIVITY))
+            .collect();
         json!({ "entries": rows, "total": s.activity.len(), "clients": s.clients.iter().map(|c| c.name.clone()).collect::<Vec<_>>() })
     })
 }
@@ -237,33 +297,76 @@ mod tests {
         assert_eq!(tools()["disabled"], json!([]));
         assert!(set_tool(&json!({ "name": "nope", "enabled": false })).is_err());
         set_tool(&json!({ "name": "query", "enabled": false })).unwrap();
-        assert_eq!(gate(&json!({ "client": "Claude Desktop", "tool": "query" }))["allowed"], false);
-        assert_eq!(gate(&json!({ "client": "Claude Desktop", "tool": "list_sites" }))["allowed"], true);
+        assert_eq!(
+            gate(&json!({ "client": "Claude Desktop", "tool": "query" }))["allowed"],
+            false
+        );
+        assert_eq!(
+            gate(&json!({ "client": "Claude Desktop", "tool": "list_sites" }))["allowed"],
+            true
+        );
         set_tool(&json!({ "name": "query", "enabled": true })).unwrap();
-        assert_eq!(gate(&json!({ "client": "Claude Desktop", "tool": "query" }))["allowed"], true);
+        assert_eq!(
+            gate(&json!({ "client": "Claude Desktop", "tool": "query" }))["allowed"],
+            true
+        );
 
-        assert_eq!(hello(&json!({ "name": "Claude Desktop", "version": "1.2", "user": "hai@PC" }))["allowed"], true);
+        assert_eq!(
+            hello(&json!({ "name": "Claude Desktop", "version": "1.2", "user": "hai@PC" }))["allowed"],
+            true
+        );
         let c = clients(false);
         assert_eq!(c["clients"][0]["status"], "connected");
         assert_eq!(c["clients"][0]["access"], "read");
         assert_eq!(clients(true)["clients"][0]["access"], "write");
         client_action("claude-desktop", "signout").unwrap();
-        assert_eq!(hello(&json!({ "name": "Claude Desktop" }))["allowed"], false);
-        assert_eq!(gate(&json!({ "client": "Claude Desktop", "tool": "list_sites" }))["allowed"], false);
+        assert_eq!(
+            hello(&json!({ "name": "Claude Desktop" }))["allowed"],
+            false
+        );
+        assert_eq!(
+            gate(&json!({ "client": "Claude Desktop", "tool": "list_sites" }))["allowed"],
+            false
+        );
         assert_eq!(clients(false)["clients"][0]["status"], "signed_out");
         client_action("claude-desktop", "allow").unwrap();
-        assert_eq!(gate(&json!({ "client": "Claude Desktop", "tool": "list_sites" }))["allowed"], true);
+        assert_eq!(
+            gate(&json!({ "client": "Claude Desktop", "tool": "list_sites" }))["allowed"],
+            true
+        );
 
-        record(&json!({ "client": "Claude Desktop", "tool": "query", "ok": true, "ms": 12, "detail": "shop · SELECT 1" }));
-        record(&json!({ "client": "Claude Desktop", "tool": "describe_table", "ok": false, "error": "no table" }));
+        record(
+            &json!({ "client": "Claude Desktop", "tool": "query", "ok": true, "ms": 12, "detail": "shop · SELECT 1" }),
+        );
+        record(
+            &json!({ "client": "Claude Desktop", "tool": "describe_table", "ok": false, "error": "no table" }),
+        );
         let a = activity(50, "", "", false);
         assert_eq!(a["entries"][0]["tool"], "describe_table");
-        assert_eq!(activity(50, "", "", true)["entries"].as_array().unwrap().len(), 1);
-        assert_eq!(activity(50, "", "query", false)["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            activity(50, "", "", true)["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            activity(50, "", "query", false)["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(clients(false)["clients"][0]["calls"], 2);
         client_action("claude-desktop", "remove").unwrap();
         assert!(client_action("claude-desktop", "remove").is_err());
         clear_activity();
-        assert_eq!(activity(50, "", "", false)["entries"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            activity(50, "", "", false)["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }

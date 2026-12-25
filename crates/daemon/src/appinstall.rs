@@ -44,18 +44,28 @@ fn php_exe(dir: &Path) -> Option<PathBuf> {
 
 /// Fine for an installer when it is empty or holds only the placeholder RUSTAMP wrote.
 pub fn folder_ready(root: &Path, app: &str) -> Result<(), String> {
-    if root.join("artisan").exists() || root.join("system").join("startup.php").exists() || root.join("wp-config.php").exists() {
+    if root.join("artisan").exists()
+        || root.join("system").join("startup.php").exists()
+        || root.join("wp-config.php").exists()
+    {
         return Err("an application is already in this folder".into());
     }
-    for e in std::fs::read_dir(root).map_err(|e| e.to_string())?.flatten() {
+    for e in std::fs::read_dir(root)
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
         let n = e.file_name().to_string_lossy().into_owned();
         if n == "index.php" {
             let t = std::fs::read_to_string(e.path()).unwrap_or_default();
             if !t.contains("is running on RUSTAMP Server") {
-                return Err("the folder already has an index.php of your own; use an empty site".into());
+                return Err(
+                    "the folder already has an index.php of your own; use an empty site".into(),
+                );
             }
         } else if !n.starts_with('.') {
-            return Err(format!("the folder is not empty ({n}); {app} needs an empty site"));
+            return Err(format!(
+                "the folder is not empty ({n}); {app} needs an empty site"
+            ));
         }
     }
     Ok(())
@@ -66,31 +76,51 @@ fn step(jobs: &Jobs, id: &str, state: &'static str) {
 }
 
 pub fn quiet(mut c: Command) -> Command {
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    c.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
     c
 }
 
 fn tail(out: &std::process::Output) -> String {
-    let t = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let t = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let t = t.trim();
     let n = t.chars().count();
     if n <= 700 {
         return t.to_string();
     }
-    format!("{} … {}", t.chars().take(300).collect::<String>(), t.chars().skip(n - 350).collect::<String>())
+    format!(
+        "{} … {}",
+        t.chars().take(300).collect::<String>(),
+        t.chars().skip(n - 350).collect::<String>()
+    )
 }
 
 /// Where Composer lives: `composer.phar` in `<root>/apps/composer` (next to phpMyAdmin), its cache and credentials
 /// (`COMPOSER_HOME`) in `<bin>/composer/home`, which the web server never serves. A phar from the older
 /// `<bin>/composer` location is moved over once.
 pub fn composer_dirs(cfg: &rustamp_core::Config) -> (PathBuf, PathBuf) {
-    let bin = cfg.bin_dir("php").parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cfg.bin_dir("php"));
+    let bin = cfg
+        .bin_dir("php")
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| cfg.bin_dir("php"));
     let old = bin.join("composer");
     let dir = cfg.root().join("apps").join("composer");
     let (new_phar, old_phar) = (dir.join("composer.phar"), old.join("composer.phar"));
-    if !new_phar.is_file() && old_phar.is_file() && std::fs::create_dir_all(&dir).is_ok() && std::fs::rename(&old_phar, &new_phar).is_err() && std::fs::copy(&old_phar, &new_phar).is_ok() {
+    if !new_phar.is_file()
+        && old_phar.is_file()
+        && std::fs::create_dir_all(&dir).is_ok()
+        && std::fs::rename(&old_phar, &new_phar).is_err()
+        && std::fs::copy(&old_phar, &new_phar).is_ok()
+    {
         let _ = std::fs::remove_file(&old_phar);
     }
     (dir, old.join("home"))
@@ -99,21 +129,46 @@ pub fn composer_dirs(cfg: &rustamp_core::Config) -> (PathBuf, PathBuf) {
 /// composer.phar kept in RUSTAMP's own folder and verified against the checksum getcomposer.org publishes.
 pub async fn ensure_composer(dir: &Path) -> Result<PathBuf, String> {
     let phar = dir.join("composer.phar");
-    if std::fs::metadata(&phar).map(|m| m.len() > 500_000).unwrap_or(false) {
+    if std::fs::metadata(&phar)
+        .map(|m| m.len() > 500_000)
+        .unwrap_or(false)
+    {
         return Ok(phar);
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let part = dir.join("composer.phar.part");
-    let ok = phpman::curl().args(["-fsSL", "--max-time", "300", "-o"]).arg(&part).arg(COMPOSER_URL).status().await.map_err(|e| format!("cannot run curl: {e}"))?;
+    let ok = phpman::curl()
+        .args(["-fsSL", "--max-time", "300", "-o"])
+        .arg(&part)
+        .arg(COMPOSER_URL)
+        .status()
+        .await
+        .map_err(|e| format!("cannot run curl: {e}"))?;
     if !ok.success() {
-        return Err("download of Composer from getcomposer.org failed".into());
+        return Err(rustamp_core::diag::diag(
+            "Composer could not be downloaded",
+            "getcomposer.org did not answer",
+            "check your internet connection, proxy or firewall, then try again",
+        ));
     }
-    let want = phpman::curl().args(["-fsSL", "--max-time", "30", COMPOSER_SUM]).output().await.map_err(|e| e.to_string())?;
-    let want = String::from_utf8_lossy(&want.stdout).split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let want = phpman::curl()
+        .args(["-fsSL", "--max-time", "30", COMPOSER_SUM])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    let want = String::from_utf8_lossy(&want.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let got = phpman::sha256_file(&part).map_err(|e| e.to_string())?;
     if want.len() != 64 || want != got {
         let _ = std::fs::remove_file(&part);
-        return Err("the Composer download does not match its published SHA-256".into());
+        return Err(rustamp_core::diag::diag(
+            "The Composer download was rejected",
+            "it does not match its published SHA-256",
+            "try again; if it repeats, the connection may be altering the file (proxy or antivirus)",
+        ));
     }
     std::fs::rename(&part, &phar).map_err(|e| e.to_string())?;
     Ok(phar)
@@ -147,7 +202,8 @@ fn env_quote(v: &str) -> String {
 
 /// Runs the install and returns the folder the site must be served from afterwards. The caller marks the job done.
 pub async fn run(jobs: &Jobs, id: &str, o: &Opts) -> Result<PathBuf, String> {
-    let php = php_exe(&o.php_dir).ok_or_else(|| format!("php CLI not found in {}", o.php_dir.display()))?;
+    let php = php_exe(&o.php_dir)
+        .ok_or_else(|| format!("php CLI not found in {}", o.php_dir.display()))?;
     folder_ready(&o.root, o.app)?;
     let _ = phpman::ensure_ini(&o.php_dir);
     std::fs::create_dir_all(&o.tmp).map_err(|e| e.to_string())?;
@@ -166,15 +222,33 @@ async fn laravel(jobs: &Jobs, id: &str, o: &Opts, php: &Path) -> Result<PathBuf,
     step(jobs, id, "installing");
     let mut c = Command::new(php);
     c.arg(&phar)
-        .args(["create-project", "--no-interaction", "--prefer-dist", "--no-ansi", "laravel/laravel"])
+        .args([
+            "create-project",
+            "--no-interaction",
+            "--prefer-dist",
+            "--no-ansi",
+            "laravel/laravel",
+        ])
         .arg(&o.root)
         .current_dir(&o.tmp)
         .env("COMPOSER_HOME", &o.composer_home)
         .env("COMPOSER_ALLOW_SUPERUSER", "1")
         .env("COMPOSER_NO_INTERACTION", "1");
-    let out = tokio::time::timeout(Duration::from_secs(1500), quiet(c).output()).await.map_err(|_| "Composer took too long".to_string())?.map_err(|e| e.to_string())?;
+    let out = tokio::time::timeout(Duration::from_secs(1500), quiet(c).output())
+        .await
+        .map_err(|_| {
+            rustamp_core::diag::diag(
+                "Composer took too long",
+                "it did not finish within 25 minutes",
+                "try again with a faster connection, or run the install by hand in the site folder",
+            )
+        })?
+        .map_err(|e| e.to_string())?;
     if !out.status.success() || !o.root.join("artisan").is_file() {
-        return Err(format!("Composer could not create the Laravel project: {}", tail(&out)));
+        return Err(format!(
+            "Composer could not create the Laravel project: {}",
+            tail(&out)
+        ));
     }
     step(jobs, id, "configuring");
     let env_path = o.root.join(".env");
@@ -192,28 +266,62 @@ async fn laravel(jobs: &Jobs, id: &str, o: &Opts, php: &Path) -> Result<PathBuf,
     }
     std::fs::write(&env_path, env).map_err(|e| e.to_string())?;
     let mut c = Command::new(php);
-    c.args(["artisan", "migrate", "--force", "--no-interaction"]).current_dir(&o.root);
-    let out = tokio::time::timeout(Duration::from_secs(300), quiet(c).output()).await.map_err(|_| "the Laravel migration timed out".to_string())?.map_err(|e| e.to_string())?;
+    c.args(["artisan", "migrate", "--force", "--no-interaction"])
+        .current_dir(&o.root);
+    let out = tokio::time::timeout(Duration::from_secs(300), quiet(c).output())
+        .await
+        .map_err(|_| "the Laravel migration timed out".to_string())?
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err(format!("Laravel was installed, but its database tables could not be created: {}", tail(&out)));
+        return Err(format!(
+            "Laravel was installed, but its database tables could not be created: {}",
+            tail(&out)
+        ));
     }
     Ok(o.root.join("public"))
 }
 
 /// The newest release zip of OpenCart from GitHub.
 async fn opencart_url() -> Result<String, String> {
-    let out = phpman::curl().args(["-fsSL", "--max-time", "30", "-H", "User-Agent: rustamp", OPENCART_API]).output().await.map_err(|e| e.to_string())?;
+    let out = phpman::curl()
+        .args([
+            "-fsSL",
+            "--max-time",
+            "30",
+            "-H",
+            "User-Agent: rustamp",
+            OPENCART_API,
+        ])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err("cannot reach api.github.com to find the latest OpenCart".into());
+        return Err(rustamp_core::diag::diag(
+            "Cannot find the latest OpenCart",
+            "api.github.com did not answer",
+            "check your internet connection, proxy or firewall, then try again",
+        ));
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    let asset = v["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.ends_with(".zip")).unwrap_or(false)));
-    asset.and_then(|a| a["browser_download_url"].as_str()).or_else(|| v["zipball_url"].as_str()).map(String::from).ok_or_else(|| "no OpenCart download found".into())
+    let asset = v["assets"].as_array().and_then(|a| {
+        a.iter().find(|x| {
+            x["name"]
+                .as_str()
+                .map(|n| n.ends_with(".zip"))
+                .unwrap_or(false)
+        })
+    });
+    asset
+        .and_then(|a| a["browser_download_url"].as_str())
+        .or_else(|| v["zipball_url"].as_str())
+        .map(String::from)
+        .ok_or_else(|| "no OpenCart download found".into())
 }
 
 /// The folder holding install/ + system/ inside an unpacked OpenCart archive (`upload/`, possibly one level down).
 fn find_upload(stage: &Path) -> Option<PathBuf> {
-    let ok = |d: &Path| d.join("install").join("cli_install.php").is_file() && d.join("system").is_dir();
+    let ok =
+        |d: &Path| d.join("install").join("cli_install.php").is_file() && d.join("system").is_dir();
     if ok(stage) {
         return Some(stage.to_path_buf());
     }
@@ -226,7 +334,9 @@ fn find_upload(stage: &Path) -> Option<PathBuf> {
             if ok(&p) {
                 return Some(p);
             }
-            if let Some(f) = find_upload(&p).filter(|_| p.file_name().map(|n| n != "install").unwrap_or(true)) {
+            if let Some(f) =
+                find_upload(&p).filter(|_| p.file_name().map(|n| n != "install").unwrap_or(true))
+            {
                 return Some(f);
             }
         }
@@ -238,13 +348,26 @@ async fn opencart(jobs: &Jobs, id: &str, o: &Opts, php: &Path) -> Result<PathBuf
     step(jobs, id, "downloading");
     let zip = o.tmp.join("opencart.zip");
     // RUSTAMP_OPENCART_ZIP: use a zip you already have (offline installs, tests)
-    if let Some(local) = std::env::var_os("RUSTAMP_OPENCART_ZIP").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(local) = std::env::var_os("RUSTAMP_OPENCART_ZIP")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
         std::fs::copy(&local, &zip).map_err(|e| e.to_string())?;
     } else {
         let url = opencart_url().await?;
-        let ok = phpman::curl().args(["-fsSL", "--max-time", "900", "-o"]).arg(&zip).arg(&url).status().await.map_err(|e| format!("cannot run curl: {e}"))?;
+        let ok = phpman::curl()
+            .args(["-fsSL", "--max-time", "900", "-o"])
+            .arg(&zip)
+            .arg(&url)
+            .status()
+            .await
+            .map_err(|e| format!("cannot run curl: {e}"))?;
         if !ok.success() {
-            return Err("download of OpenCart from GitHub failed".into());
+            return Err(rustamp_core::diag::diag(
+                "OpenCart could not be downloaded",
+                "GitHub did not answer",
+                "check your internet connection, proxy or firewall, then try again",
+            ));
         }
     }
     step(jobs, id, "extracting");
@@ -254,7 +377,8 @@ async fn opencart(jobs: &Jobs, id: &str, o: &Opts, php: &Path) -> Result<PathBuf
     phpman::extract(&zip, &stage).await?;
     let src = find_upload(&stage).ok_or("unexpected OpenCart archive layout")?;
     let _ = std::fs::remove_file(o.root.join("index.php"));
-    crate::wpman::move_all(&src, &o.root).map_err(|e| format!("cannot place the OpenCart files: {e}"))?;
+    crate::wpman::move_all(&src, &o.root)
+        .map_err(|e| format!("cannot place the OpenCart files: {e}"))?;
     let _ = std::fs::remove_dir_all(&stage);
     let _ = std::fs::remove_file(&zip);
 
@@ -270,14 +394,44 @@ async fn opencart(jobs: &Jobs, id: &str, o: &Opts, php: &Path) -> Result<PathBuf
     let mut c = Command::new(php);
     c.arg("cli_install.php")
         .arg("install")
-        .args(["--db_hostname", &o.db_host, "--db_username", &o.db_user, "--db_password", &o.db_pass, "--db_database", &o.db_name])
+        .args([
+            "--db_hostname",
+            &o.db_host,
+            "--db_username",
+            &o.db_user,
+            "--db_password",
+            &o.db_pass,
+            "--db_database",
+            &o.db_name,
+        ])
         .args(["--db_driver", "mysqli", "--db_port", &o.db_port.to_string()])
-        .args(["--username", &o.admin_user, "--password", &o.admin_pass, "--email", &o.admin_email, "--http_server", &server])
+        .args([
+            "--username",
+            &o.admin_user,
+            "--password",
+            &o.admin_pass,
+            "--email",
+            &o.admin_email,
+            "--http_server",
+            &server,
+        ])
         .current_dir(o.root.join("install"));
-    let out = tokio::time::timeout(Duration::from_secs(300), quiet(c).output()).await.map_err(|_| "the OpenCart install timed out".to_string())?.map_err(|e| e.to_string())?;
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let configured = std::fs::metadata(o.root.join("config.php")).map(|m| m.len() > 50).unwrap_or(false);
-    if !out.status.success() || !configured || text.to_ascii_lowercase().contains("error") && !configured {
+    let out = tokio::time::timeout(Duration::from_secs(300), quiet(c).output())
+        .await
+        .map_err(|_| "the OpenCart install timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let configured = std::fs::metadata(o.root.join("config.php"))
+        .map(|m| m.len() > 50)
+        .unwrap_or(false);
+    if !out.status.success()
+        || !configured
+        || text.to_ascii_lowercase().contains("error") && !configured
+    {
         return Err(format!("OpenCart install failed: {}", tail(&out)));
     }
     let _ = std::fs::remove_dir_all(o.root.join("install")); // OpenCart refuses to run while it is there
@@ -296,8 +450,22 @@ where
         if matches!(g.get(&id), Some(j) if !matches!(j.state, "done" | "error")) {
             return;
         }
-        let label = if o.app == "laravel" { "Laravel" } else { "OpenCart" };
-        g.insert(id.clone(), Job { id: id.clone(), version: label.into(), state: "downloading", received: 0, total: 0, error: None });
+        let label = if o.app == "laravel" {
+            "Laravel"
+        } else {
+            "OpenCart"
+        };
+        g.insert(
+            id.clone(),
+            Job {
+                id: id.clone(),
+                version: label.into(),
+                state: "downloading",
+                received: 0,
+                total: 0,
+                error: None,
+            },
+        );
     }
     let res = match run(&jobs, &id, &o).await {
         Ok(docroot) => finish(docroot).await,
@@ -324,6 +492,11 @@ mod tests {
         assert!(r.contains("\nDB_HOST=10.0.0.1\n") && !r.contains('#'));
         let r = set_env(&r, "DB_PORT", "3307");
         assert!(r.ends_with("DB_PORT=3307\n"));
-        assert_eq!(set_env(&r, "DB_DATABASE", "x").matches("DB_DATABASE").count(), 1);
+        assert_eq!(
+            set_env(&r, "DB_DATABASE", "x")
+                .matches("DB_DATABASE")
+                .count(),
+            1
+        );
     }
 }
